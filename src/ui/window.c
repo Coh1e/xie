@@ -330,7 +330,7 @@ static void app_paint_debug(ID2D1RenderTarget *rt)
     swprintf(buf, 512,
              L"dpi=%u scale=%.2f  composing=%d comp_len=%u  ime_syncs=%d\n"
              L"caret px=(%ld,%ld)  screen=(%ld,%ld)  scroll=%.1f\n"
-             L"layout_w=%.1f  cand_off=(%d,%d)   [Alt+arrows nudges, Alt+0 resets]",
+             L"layout_w=%.1f  cand_off=(%d,%d)   [Ctrl/Shift+wheel while composing]",
              g.dpi, g.scale, xie_ed_composing(&g.ed), g.ed.comp_len, g_ime_syncs,
              (long)c.x, (long)c.y, (long)s.x, (long)s.y, g.ed.scroll,
              g.ed.layout_width, g_cand_dx, g_cand_dy);
@@ -503,11 +503,29 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
 
-    case WM_MOUSEWHEEL:
-        xie_ed_wheel(&g.ed, (float)GET_WHEEL_DELTA_WPARAM(wp) / 120.0f);
+    case WM_MOUSEWHEEL: {
+        int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        /* IME swallows Alt+arrows, so calibration rides the wheel instead:
+         * Ctrl+wheel nudges vertically, Shift+wheel horizontally. */
+        if (g_debug && xie_ed_composing(&g.ed) &&
+            (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+            g_cand_dy -= (delta / 120) * 4;
+            ime_sync(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        if (g_debug && xie_ed_composing(&g.ed) &&
+            (GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+            g_cand_dx -= (delta / 120) * 4;
+            ime_sync(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        xie_ed_wheel(&g.ed, (float)delta / 120.0f);
         if (xie_ed_composing(&g.ed)) ime_sync(hwnd);
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
+    }
 
     case WM_IME_SETCONTEXT:
         /* We draw the composition string ourselves. */
