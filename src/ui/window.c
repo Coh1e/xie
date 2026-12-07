@@ -37,6 +37,11 @@ typedef struct {
 static App g;
 static int g_debug;
 static int g_ime_syncs;
+/* Calibration offsets (DIPs) applied to the IME anchor while F12 is on:
+ * Alt+arrows nudge it, Alt+0 resets. Lets us measure what the IME assumes
+ * instead of guessing it. */
+static int g_cand_dx;
+static int g_cand_dy;
 
 static const char kSample[] =
     "# xie\n"
@@ -275,24 +280,36 @@ static void ime_sync(HWND hwnd)
         return;
     }
 
-    POINT pt = app_caret_client_pixel();
-    ClientToScreen(hwnd, &pt);
+    float cx, cy, ch;
+    xie_ed_caret_metrics(&g.ed, &cx, &cy, &ch);
 
+    POINT origin;
+    origin.x = (LONG)((XIE_TEXT_X + cx) * g.scale) + (LONG)(g_cand_dx * g.scale);
+    origin.y = (LONG)((XIE_TEXT_Y + cy - g.ed.scroll) * g.scale) + (LONG)(g_cand_dy * g.scale);
+    ClientToScreen(hwnd, &origin);
+
+    RECT rect;
+    rect.left = origin.x;
+    rect.top = origin.y;
+    rect.right = origin.x + (LONG)(2.0f * g.scale);
+    rect.bottom = origin.y + (LONG)(ch * g.scale);
+
+    /* CFS_RECT (not CFS_POINT): the TSF bridge behind Microsoft Pinyin reads
+     * the composition window as a rectangle, so a point leaves it with an
+     * unknown height and the candidate strip lands a line too low. */
     COMPOSITIONFORM comp;
     ZeroMemory(&comp, sizeof(comp));
-    comp.dwStyle = CFS_POINT;
-    comp.ptCurrentPos = pt;
+    comp.dwStyle = CFS_RECT;
+    comp.ptCurrentPos = origin;
+    comp.rcArea = rect;
     ImmSetCompositionWindow(himc, &comp);
 
     CANDIDATEFORM cand;
     ZeroMemory(&cand, sizeof(cand));
     cand.dwIndex = 0;
     cand.dwStyle = CFS_CANDIDATEPOS;
-    cand.ptCurrentPos = pt;
-    cand.rcArea.left = pt.x;
-    cand.rcArea.top = pt.y;
-    cand.rcArea.right = pt.x + 2;
-    cand.rcArea.bottom = pt.y + (LONG)(24.0f * g.scale);
+    cand.ptCurrentPos = origin;
+    cand.rcArea = rect;
     ImmSetCandidateWindow(himc, &cand);
 
     ImmReleaseContext(hwnd, himc);
@@ -313,10 +330,10 @@ static void app_paint_debug(ID2D1RenderTarget *rt)
     swprintf(buf, 512,
              L"dpi=%u scale=%.2f  composing=%d comp_len=%u  ime_syncs=%d\n"
              L"caret px=(%ld,%ld)  screen=(%ld,%ld)  scroll=%.1f\n"
-             L"layout_w=%.1f  text_origin=(%.0f,%.0f)",
+             L"layout_w=%.1f  cand_off=(%d,%d)   [Alt+arrows nudges, Alt+0 resets]",
              g.dpi, g.scale, xie_ed_composing(&g.ed), g.ed.comp_len, g_ime_syncs,
              (long)c.x, (long)c.y, (long)s.x, (long)s.y, g.ed.scroll,
-             g.ed.layout_width, XIE_TEXT_X, XIE_TEXT_Y);
+             g.ed.layout_width, g_cand_dx, g_cand_dy);
 
     IDWriteTextLayout *lay = NULL;
     IDWriteFactory_CreateTextLayout(g.dw_factory, buf, (UINT32)wcslen(buf),
@@ -427,7 +444,24 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         }
-        if (xie_ed_composing(&g.ed)) break;
+        if (xie_ed_composing(&g.ed)) {
+            /* Alt+arrows calibrate the IME anchor while composing. */
+            if (g_debug && (GetKeyState(VK_MENU) & 0x8000) != 0) {
+                const int step = 4;
+                switch (wp) {
+                case VK_UP: g_cand_dy -= step; break;
+                case VK_DOWN: g_cand_dy += step; break;
+                case VK_LEFT: g_cand_dx -= step; break;
+                case VK_RIGHT: g_cand_dx += step; break;
+                case '0': g_cand_dx = 0; g_cand_dy = 0; break;
+                default: return DefWindowProcW(hwnd, msg, wp, lp);
+                }
+                ime_sync(hwnd);
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+            break;
+        }
         int ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         xie_ed_key(&g.ed, (UINT)wp, ctrl, shift);
