@@ -1,4 +1,4 @@
-﻿#include "editor.h"
+#include "editor.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -211,6 +211,27 @@ void xie_ed_caret_metrics(xie_editor *e, float *x, float *y, float *height)
     float px = 0.0f, py = 0.0f;
     if (SUCCEEDED(IDWriteTextLayout_HitTestTextPosition(e->layout, (UINT32)cu,
                                                        FALSE, &px, &py, &m))) {
+        *x = px;
+        *y = py;
+        *height = m.height;
+    }
+}
+
+void xie_ed_composition_point(xie_editor *e, UINT32 char_pos,
+                              float *x, float *y, float *height)
+{
+    *x = 0.0f;
+    *y = 0.0f;
+    *height = 16.0f;
+    if (e->dirty || !e->layout) ed_rebuild_layout(e);
+    if (!e->layout) return;
+
+    size_t cu = u16_of_byte(e->buf.data, e->buf.len, e->caret) + char_pos;
+
+    DWRITE_HIT_TEST_METRICS m;
+    float px = 0.0f, py = 0.0f;
+    if (SUCCEEDED(IDWriteTextLayout_HitTestTextPosition(e->layout, (UINT32)cu,
+                                                        FALSE, &px, &py, &m))) {
         *x = px;
         *y = py;
         *height = m.height;

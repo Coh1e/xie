@@ -269,6 +269,22 @@ static void ime_read(HWND hwnd, LPARAM flags)
  * without the flag this recurses until the stack dies. */
 static int g_in_ime_sync;
 
+/* Screen rect of the caret (plus calibration offsets), in pixels. */
+static void ime_anchor(HWND hwnd, POINT *origin, RECT *rect)
+{
+    float cx, cy, ch;
+    xie_ed_caret_metrics(&g.ed, &cx, &cy, &ch);
+
+    origin->x = (LONG)((XIE_TEXT_X + cx) * g.scale) + (LONG)(g_cand_dx * g.scale);
+    origin->y = (LONG)((XIE_TEXT_Y + cy - g.ed.scroll) * g.scale) + (LONG)(g_cand_dy * g.scale);
+    ClientToScreen(hwnd, origin);
+
+    rect->left = origin->x;
+    rect->top = origin->y;
+    rect->right = origin->x + (LONG)(2.0f * g.scale);
+    rect->bottom = origin->y + (LONG)((ch > 0.0f ? ch : 24.0f) * g.scale);
+}
+
 static void ime_sync(HWND hwnd)
 {
     if (g_in_ime_sync) return;
@@ -280,19 +296,9 @@ static void ime_sync(HWND hwnd)
         return;
     }
 
-    float cx, cy, ch;
-    xie_ed_caret_metrics(&g.ed, &cx, &cy, &ch);
-
     POINT origin;
-    origin.x = (LONG)((XIE_TEXT_X + cx) * g.scale) + (LONG)(g_cand_dx * g.scale);
-    origin.y = (LONG)((XIE_TEXT_Y + cy - g.ed.scroll) * g.scale) + (LONG)(g_cand_dy * g.scale);
-    ClientToScreen(hwnd, &origin);
-
     RECT rect;
-    rect.left = origin.x;
-    rect.top = origin.y;
-    rect.right = origin.x + (LONG)(2.0f * g.scale);
-    rect.bottom = origin.y + (LONG)(ch * g.scale);
+    ime_anchor(hwnd, &origin, &rect);
 
     /* CFS_RECT (not CFS_POINT): the TSF bridge behind Microsoft Pinyin reads
      * the composition window as a rectangle, so a point leaves it with an
@@ -361,6 +367,29 @@ static void app_paint_debug(ID2D1RenderTarget *rt)
     dot.right = (float)c.x / g.scale + 4.0f;
     dot.bottom = (float)c.y / g.scale + 4.0f;
     ID2D1RenderTarget_FillRectangle(rt, &dot, (ID2D1Brush *)g.brush_accent);
+}
+
+/* Microsoft Pinyin is a TSF IME: it ignores CANDIDATEFORM and instead asks the
+ * hosting app where characters of the composition sit, through
+ * IMR_QUERYCHARPOSITION. Answering it is what actually places the candidate. */
+static BOOL ime_query_char_position(IMECHARPOSITION *info)
+{
+    float x, y, h;
+    xie_ed_composition_point(&g.ed, info->dwCharPos, &x, &y, &h);
+
+    POINT pt;
+    pt.x = (LONG)((XIE_TEXT_X + x) * g.scale) + (LONG)(g_cand_dx * g.scale);
+    pt.y = (LONG)((XIE_TEXT_Y + y - g.ed.scroll) * g.scale) + (LONG)(g_cand_dy * g.scale);
+    ClientToScreen(g.hwnd, &pt);
+
+    info->pt = pt;
+    info->cLineHeight = (UINT)((h > 0.0f ? h : 24.0f) * g.scale);
+
+    RECT rc;
+    GetClientRect(g.hwnd, &rc);
+    MapWindowPoints(g.hwnd, NULL, (POINT *)&rc, 2);
+    info->rcDocument = rc;
+    return TRUE;
 }
 
 /* ---------------------------------------------------------------- messages */
@@ -547,6 +576,22 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_IME_NOTIFY:
         if (wp == IMN_OPENCANDIDATE || wp == IMN_CHANGECANDIDATE) {
             ime_sync(hwnd);
+        }
+        return 0;
+
+    case WM_IME_REQUEST:
+        if (wp == IMR_QUERYCHARPOSITION && lp) {
+            return ime_query_char_position((IMECHARPOSITION *)lp) ? TRUE : FALSE;
+        }
+        if (wp == IMR_COMPOSITIONWINDOW && lp) {
+            COMPOSITIONFORM *cf = (COMPOSITIONFORM *)lp;
+            POINT origin;
+            RECT rect;
+            ime_anchor(hwnd, &origin, &rect);
+            cf->dwStyle = CFS_RECT;
+            cf->ptCurrentPos = origin;
+            cf->rcArea = rect;
+            return TRUE;
         }
         return 0;
 

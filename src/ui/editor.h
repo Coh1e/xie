@@ -1,4 +1,4 @@
-﻿/* Editor: buffer + caret + selection + IME composition + drawing.
+/* Editor: buffer + caret + selection + IME composition + drawing.
  *
  * Text is stored as UTF-8 in xie_buffer; DirectWrite needs UTF-16, so the
  * layout text is mirrored on rebuild (see ADR-0003 for the layering). */
@@ -64,6 +64,11 @@ int xie_ed_composing(const xie_editor *e);
 
 /* Caret in layout coordinates (before origin/scroll is applied). */
 void xie_ed_caret_metrics(xie_editor *e, float *x, float *y, float *height);
+
+/* Layout position of UTF-16 unit `char_pos` within the current composition
+ * string (0 = composition start). Used to answer IMR_QUERYCHARPOSITION. */
+void xie_ed_composition_point(xie_editor *e, UINT32 char_pos,
+                              float *x, float *y, float *height);
 
 /* Headless invariants check; returns 0 on success. Used by --smoke. */
 int xie_ed_selftest(void);

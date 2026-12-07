@@ -1,4 +1,4 @@
-﻿# AGENTS.md
+# AGENTS.md
 
 Windows 原生 Markdown 编辑器：纯 C11 + Win32 + Direct2D/DirectWrite，自绘、按需重绘。自用为主。
 
@@ -9,7 +9,7 @@ Windows 原生 Markdown 编辑器：纯 C11 + Win32 + Direct2D/DirectWrite，自
 ## 构建与验证
 
 ```powershell
-cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_C_COMPILER="$(where.exe gcc)"
+cmake --preset default
 cmake --build build
 build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
 ```

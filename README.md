@@ -1,4 +1,4 @@
-﻿# xie
+# xie
 
 Windows 上自用的 Markdown 源码编辑器。纯 C（C11），自绘，本地文件优先。
 
@@ -7,14 +7,10 @@ Windows 上自用的 Markdown 源码编辑器。纯 C（C11），自绘，本地
 
 ## 构建
 
-需要 Scoop 的 mingw-w64 gcc（本机已有 15.2.0），CMake 3.20+。
+需要 CMake 3.20+ 与 MinGW-w64 GCC（本机用 Scoop 的 `mingw-winlibs`，GCC 16.2 UCRT）。
 
 ```powershell
-# mingw-w64 gcc + CMake 3.20+；用 Scoop 装的话先把 shims 加进 PATH
-$env:PATH = "$env:USERPROFILE\scoop\shims;" + $env:PATH
-cmake -S . -B build -G "MinGW Makefiles" `
-  -DCMAKE_C_COMPILER="$(where.exe gcc)" `
-  -DCMAKE_BUILD_TYPE=Release
+cmake --preset default     # 编译器路径写在 CMakePresets.json，按需改
 cmake --build build
 ```
 
