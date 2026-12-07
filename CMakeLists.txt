@@ -10,6 +10,8 @@ endif()
 
 add_executable(qm WIN32
   src/app/main.c
+  src/core/buffer.c
+  src/ui/editor.c
   src/ui/window.c
   src/ui/com_guids.c
 )
@@ -17,5 +19,5 @@ add_executable(qm WIN32
 target_include_directories(qm PRIVATE src)
 target_compile_definitions(qm PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(qm PRIVATE -Wall -Wextra)
-target_link_libraries(qm PRIVATE d2d1 dwrite ole32 uuid user32 gdi32 shell32)
+target_link_libraries(qm PRIVATE d2d1 dwrite imm32 ole32 uuid user32 gdi32 shell32)
 target_link_options(qm PRIVATE -municode)

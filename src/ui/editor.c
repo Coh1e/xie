@@ -1,0 +1,665 @@
+#include "editor.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+/* ---------------------------------------------------------------- utf8/utf16 */
+
+static size_t seq_len(const char *s, size_t n, size_t i)
+{
+    unsigned char c = (unsigned char)s[i];
+    size_t l;
+    if (c < 0x80) l = 1;
+    else if ((c & 0xE0) == 0xC0) l = 2;
+    else if ((c & 0xF0) == 0xE0) l = 3;
+    else if ((c & 0xF8) == 0xF0) l = 4;
+    else l = 1;
+    if (i + l > n) l = 1;
+    return l;
+}
+
+static size_t u16_of_byte(const char *s, size_t n, size_t off)
+{
+    size_t i = 0, u = 0;
+    if (off > n) off = n;
+    while (i < off) {
+        size_t l = seq_len(s, n, i);
+        u += (l == 4) ? 2u : 1u;
+        i += l;
+    }
+    return u;
+}
+
+static size_t byte_of_u16(const char *s, size_t n, size_t u16idx)
+{
+    size_t i = 0, u = 0;
+    while (i < n && u < u16idx) {
+        size_t l = seq_len(s, n, i);
+        u += (l == 4) ? 2u : 1u;
+        i += l;
+    }
+    return i;
+}
+
+static size_t utf8_to_utf16(const char *s, size_t n, WCHAR *out, size_t cap)
+{
+    size_t i = 0, o = 0;
+    while (i < n) {
+        unsigned char c = (unsigned char)s[i];
+        size_t l = seq_len(s, n, i);
+        unsigned int cp;
+        if (l == 1) cp = c;
+        else if (l == 2) cp = ((unsigned)(c & 0x1F) << 6) | ((unsigned char)s[i + 1] & 0x3Fu);
+        else if (l == 3) cp = ((unsigned)(c & 0x0F) << 12) |
+                              (((unsigned char)s[i + 1] & 0x3Fu) << 6) |
+                              ((unsigned char)s[i + 2] & 0x3Fu);
+        else cp = ((unsigned)(c & 0x07) << 18) |
+                  (((unsigned char)s[i + 1] & 0x3Fu) << 12) |
+                  (((unsigned char)s[i + 2] & 0x3Fu) << 6) |
+                  ((unsigned char)s[i + 3] & 0x3Fu);
+
+        if (cp >= 0x10000u) {
+            if (o + 2 > cap) break;
+            cp -= 0x10000u;
+            out[o++] = (WCHAR)(0xD800u + (cp >> 10));
+            out[o++] = (WCHAR)(0xDC00u + (cp & 0x3FFu));
+        } else {
+            if (o + 1 > cap) break;
+            out[o++] = (WCHAR)cp;
+        }
+        i += l;
+    }
+    return o;
+}
+
+static size_t utf16_to_utf8(const WCHAR *w, size_t n, char *out, size_t cap)
+{
+    size_t i = 0, o = 0;
+    while (i < n) {
+        unsigned int cp = w[i++];
+        if (cp >= 0xD800u && cp <= 0xDBFFu && i < n &&
+            w[i] >= 0xDC00u && w[i] <= 0xDFFFu) {
+            cp = 0x10000u + ((cp - 0xD800u) << 10) + (w[i] - 0xDC00u);
+            i++;
+        }
+        unsigned char b[4];
+        size_t l;
+        if (cp < 0x80u) { b[0] = (unsigned char)cp; l = 1; }
+        else if (cp < 0x800u) {
+            b[0] = (unsigned char)(0xC0u | (cp >> 6));
+            b[1] = (unsigned char)(0x80u | (cp & 0x3Fu));
+            l = 2;
+        } else if (cp < 0x10000u) {
+            b[0] = (unsigned char)(0xE0u | (cp >> 12));
+            b[1] = (unsigned char)(0x80u | ((cp >> 6) & 0x3Fu));
+            b[2] = (unsigned char)(0x80u | (cp & 0x3Fu));
+            l = 3;
+        } else {
+            b[0] = (unsigned char)(0xF0u | (cp >> 18));
+            b[1] = (unsigned char)(0x80u | ((cp >> 12) & 0x3Fu));
+            b[2] = (unsigned char)(0x80u | ((cp >> 6) & 0x3Fu));
+            b[3] = (unsigned char)(0x80u | (cp & 0x3Fu));
+            l = 4;
+        }
+        if (o + l > cap) break;
+        memcpy(out + o, b, l);
+        o += l;
+    }
+    return o;
+}
+
+/* -------------------------------------------------------------------- layout */
+
+void qm_ed_init(qm_editor *e, IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    ZeroMemory(e, sizeof(*e));
+    qm_buf_init(&e->buf);
+    e->dw = dw;
+    e->fmt = fmt;
+    e->caret_on = 1;
+    e->layout_width = 800.0f;
+    e->view_w = 800.0f;
+    e->view_h = 600.0f;
+}
+
+void qm_ed_free(qm_editor *e)
+{
+    if (e->layout) { IDWriteTextLayout_Release(e->layout); e->layout = NULL; }
+    free(e->u16);
+    e->u16 = NULL;
+    qm_buf_free(&e->buf);
+}
+
+void qm_ed_set_text(qm_editor *e, const char *utf8, size_t n)
+{
+    qm_buf_set(&e->buf, utf8, n);
+    e->caret = 0;
+    e->anchor = 0;
+    e->scroll = 0;
+    e->dirty = 1;
+}
+
+const char *qm_ed_text(const qm_editor *e, size_t *len)
+{
+    if (len) *len = e->buf.len;
+    return e->buf.data ? e->buf.data : "";
+}
+
+void qm_ed_viewport(qm_editor *e, float w, float h)
+{
+    e->view_w = w;
+    e->view_h = h;
+}
+
+static void ed_rebuild_layout(qm_editor *e)
+{
+    if (!e->dw || !e->fmt) return;
+
+    size_t need = e->buf.len * 2 + 8;
+    if (need + QM_COMP_MAX + 8 > e->u16_cap) {
+        size_t cap = need + QM_COMP_MAX + 8;
+        WCHAR *p = (WCHAR *)realloc(e->u16, cap * sizeof(WCHAR));
+        if (!p) return;
+        e->u16 = p;
+        e->u16_cap = cap;
+    }
+    if (!e->u16) return;
+
+    e->u16_len = utf8_to_utf16(e->buf.data ? e->buf.data : "", e->buf.len,
+                               e->u16, e->u16_cap);
+
+    const WCHAR *text = e->u16;
+    UINT32 tlen = (UINT32)e->u16_len;
+    WCHAR *tmp = NULL;
+
+    if (e->composing && e->comp_len > 0) {
+        size_t cu = u16_of_byte(e->buf.data, e->buf.len, e->caret);
+        size_t total = e->u16_len + e->comp_len;
+        tmp = (WCHAR *)malloc((total + 1) * sizeof(WCHAR));
+        if (tmp) {
+            memcpy(tmp, e->u16, cu * sizeof(WCHAR));
+            memcpy(tmp + cu, e->comp, e->comp_len * sizeof(WCHAR));
+            memcpy(tmp + cu + e->comp_len, e->u16 + cu,
+                   (e->u16_len - cu) * sizeof(WCHAR));
+            text = tmp;
+            tlen = (UINT32)total;
+        }
+    }
+
+    if (e->layout) { IDWriteTextLayout_Release(e->layout); e->layout = NULL; }
+
+    float w = e->layout_width > 1.0f ? e->layout_width : 600.0f;
+    IDWriteFactory_CreateTextLayout(e->dw, text, tlen, e->fmt, w, 1000000.0f,
+                                    &e->layout);
+    free(tmp);
+    e->dirty = 0;
+}
+
+void qm_ed_caret_metrics(qm_editor *e, float *x, float *y, float *height)
+{
+    *x = 0.0f;
+    *y = 0.0f;
+    *height = 16.0f;
+    if (e->dirty || !e->layout) ed_rebuild_layout(e);
+    if (!e->layout) return;
+
+    size_t cu = u16_of_byte(e->buf.data, e->buf.len, e->caret);
+    if (e->composing) cu += e->comp_len;
+
+    DWRITE_HIT_TEST_METRICS m;
+    float px = 0.0f, py = 0.0f;
+    if (SUCCEEDED(IDWriteTextLayout_HitTestTextPosition(e->layout, (UINT32)cu,
+                                                       FALSE, &px, &py, &m))) {
+        *x = px;
+        *y = py;
+        *height = m.height;
+    }
+}
+
+static void ed_ensure_caret_visible(qm_editor *e)
+{
+    float x, y, h;
+    qm_ed_caret_metrics(e, &x, &y, &h);
+
+    float total = e->view_h;
+    if (e->layout) {
+        DWRITE_TEXT_METRICS tm;
+        if (SUCCEEDED(IDWriteTextLayout_GetMetrics(e->layout, &tm))) total = tm.height;
+    }
+
+    if (y < e->scroll) e->scroll = y;
+    if (y + h > e->scroll + e->view_h) e->scroll = y + h - e->view_h;
+
+    float max_scroll = total - e->view_h;
+    if (max_scroll < 0.0f) max_scroll = 0.0f;
+    if (e->scroll > max_scroll) e->scroll = max_scroll;
+    if (e->scroll < 0.0f) e->scroll = 0.0f;
+}
+
+/* ------------------------------------------------------------------ selection */
+
+static void ed_sel_range(const qm_editor *e, size_t *a, size_t *b)
+{
+    *a = e->anchor < e->caret ? e->anchor : e->caret;
+    *b = e->anchor < e->caret ? e->caret : e->anchor;
+}
+
+static void ed_set_caret(qm_editor *e, size_t pos, int extend)
+{
+    if (pos > e->buf.len) pos = e->buf.len;
+    e->caret = pos;
+    if (!extend) e->anchor = pos;
+    ed_ensure_caret_visible(e);
+}
+
+static void ed_replace_range(qm_editor *e, size_t a, size_t b, const char *s, size_t n)
+{
+    if (b > a) qm_buf_delete(&e->buf, a, b - a);
+    if (n) qm_buf_insert(&e->buf, a, s, n);
+    e->caret = a + n;
+    e->anchor = e->caret;
+    e->dirty = 1;
+    ed_ensure_caret_visible(e);
+}
+
+static void ed_replace_selection(qm_editor *e, const char *s, size_t n)
+{
+    size_t a, b;
+    ed_sel_range(e, &a, &b);
+    ed_replace_range(e, a, b, s, n);
+}
+
+static size_t ed_prev_cp(const qm_editor *e, size_t pos)
+{
+    if (pos == 0) return 0;
+    size_t lb = qm_buf_line_begin(&e->buf, pos);
+    size_t i = lb, prev = lb;
+    while (i < pos) {
+        prev = i;
+        i += seq_len(e->buf.data, e->buf.len, i);
+    }
+    return prev;
+}
+
+static size_t ed_next_cp(const qm_editor *e, size_t pos)
+{
+    if (pos >= e->buf.len) return e->buf.len;
+    size_t i = pos + seq_len(e->buf.data, e->buf.len, pos);
+    return i > e->buf.len ? e->buf.len : i;
+}
+
+static int is_space_byte(unsigned char c)
+{
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+static size_t ed_prev_word(const qm_editor *e, size_t pos)
+{
+    while (pos > 0) {
+        size_t p = ed_prev_cp(e, pos);
+        if (!is_space_byte((unsigned char)e->buf.data[p])) break;
+        pos = p;
+    }
+    while (pos > 0) {
+        size_t p = ed_prev_cp(e, pos);
+        if (is_space_byte((unsigned char)e->buf.data[p])) break;
+        pos = p;
+    }
+    return pos;
+}
+
+static size_t ed_next_word(const qm_editor *e, size_t pos)
+{
+    while (pos < e->buf.len && is_space_byte((unsigned char)e->buf.data[pos]))
+        pos = ed_next_cp(e, pos);
+    while (pos < e->buf.len && !is_space_byte((unsigned char)e->buf.data[pos]))
+        pos = ed_next_cp(e, pos);
+    return pos;
+}
+
+/* ---------------------------------------------------------------- clipboard */
+
+static void ed_copy_selection(qm_editor *e, int cut)
+{
+    size_t a, b;
+    ed_sel_range(e, &a, &b);
+    if (b <= a) return;
+
+    size_t cap = (b - a) * 2 + 2;
+    WCHAR *w = (WCHAR *)malloc(cap * sizeof(WCHAR));
+    if (!w) return;
+    size_t wn = utf8_to_utf16(e->buf.data + a, b - a, w, cap);
+
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (wn + 1) * sizeof(WCHAR));
+    if (mem && OpenClipboard(NULL)) {
+        EmptyClipboard();
+        WCHAR *dst = (WCHAR *)GlobalLock(mem);
+        if (dst) {
+            memcpy(dst, w, wn * sizeof(WCHAR));
+            dst[wn] = 0;
+            GlobalUnlock(mem);
+            if (!SetClipboardData(CF_UNICODETEXT, mem)) GlobalFree(mem);
+        }
+        CloseClipboard();
+    } else if (mem) {
+        GlobalFree(mem);
+    }
+    free(w);
+
+    if (cut) ed_replace_range(e, a, b, "", 0);
+}
+
+static void ed_paste(qm_editor *e)
+{
+    if (!OpenClipboard(NULL)) return;
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    if (h) {
+        const WCHAR *src = (const WCHAR *)GlobalLock(h);
+        if (src) {
+            size_t wn = wcslen(src);
+            size_t cap = wn * 4 + 4;
+            char *utf8 = (char *)malloc(cap);
+            if (utf8) {
+                size_t n = utf16_to_utf8(src, wn, utf8, cap);
+                ed_replace_selection(e, utf8, n);
+                free(utf8);
+            }
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+}
+
+/* --------------------------------------------------------------------- keys */
+
+void qm_ed_key(qm_editor *e, UINT vk, int ctrl, int shift)
+{
+    if (e->composing) return;
+
+    size_t a, b;
+    ed_sel_range(e, &a, &b);
+    float cx, cy, ch;
+
+    switch (vk) {
+    case VK_LEFT:
+        if (!shift && b > a) ed_set_caret(e, a, 0);
+        else ed_set_caret(e, ctrl ? ed_prev_word(e, e->caret) : ed_prev_cp(e, e->caret), shift);
+        return;
+
+    case VK_RIGHT:
+        if (!shift && b > a) ed_set_caret(e, b, 0);
+        else ed_set_caret(e, ctrl ? ed_next_word(e, e->caret) : ed_next_cp(e, e->caret), shift);
+        return;
+
+    case VK_UP:
+    case VK_DOWN: {
+        if (e->dirty || !e->layout) ed_rebuild_layout(e);
+        if (!e->layout) return;
+        qm_ed_caret_metrics(e, &cx, &cy, &ch);
+        if (vk == VK_UP) cy -= ch; else cy += ch;
+        BOOL trail = FALSE, inside = FALSE;
+        DWRITE_HIT_TEST_METRICS m;
+        if (SUCCEEDED(IDWriteTextLayout_HitTestPoint(e->layout, e->pref_x, cy,
+                                                     &trail, &inside, &m))) {
+            size_t cu = m.textPosition + (trail ? m.length : 0);
+            ed_set_caret(e, byte_of_u16(e->buf.data, e->buf.len, cu), shift);
+        }
+        return;
+    }
+
+    case VK_HOME:
+        ed_set_caret(e, qm_buf_line_begin(&e->buf, e->caret), shift);
+        return;
+
+    case VK_END:
+        ed_set_caret(e, qm_buf_line_end(&e->buf, e->caret), shift);
+        return;
+
+    case VK_BACK:
+        if (b > a) ed_replace_range(e, a, b, "", 0);
+        else ed_replace_range(e, ed_prev_cp(e, e->caret), e->caret, "", 0);
+        return;
+
+    case VK_DELETE:
+        if (b > a) ed_replace_range(e, a, b, "", 0);
+        else ed_replace_range(e, e->caret, ed_next_cp(e, e->caret), "", 0);
+        return;
+
+    case 'A':
+        if (ctrl) {
+            e->anchor = 0;
+            e->caret = e->buf.len;
+            ed_ensure_caret_visible(e);
+        }
+        return;
+
+    case 'C':
+        if (ctrl) ed_copy_selection(e, 0);
+        return;
+
+    case 'X':
+        if (ctrl) ed_copy_selection(e, 1);
+        return;
+
+    case 'V':
+        if (ctrl) ed_paste(e);
+        return;
+
+    default:
+        return;
+    }
+}
+
+void qm_ed_char(qm_editor *e, WCHAR ch)
+{
+    if (e->composing) return;
+
+    if (ch == L'\r') ch = L'\n';
+
+    if (ch >= 0xD800 && ch <= 0xDBFF) {
+        e->pending_high = ch;
+        return;
+    }
+
+    WCHAR pair[2];
+    UINT32 n = 1;
+    pair[0] = ch;
+
+    if (ch >= 0xDC00 && ch <= 0xDFFF) {
+        if (!e->pending_high) return;
+        pair[0] = e->pending_high;
+        pair[1] = ch;
+        n = 2;
+        e->pending_high = 0;
+    }
+
+    char utf8[8];
+    size_t len = utf16_to_utf8(pair, n, utf8, sizeof(utf8));
+    ed_replace_selection(e, utf8, len);
+}
+
+void qm_ed_click(qm_editor *e, float x, float y, float ox, float oy, int extend)
+{
+    if (e->composing) return;
+    if (e->dirty || !e->layout) ed_rebuild_layout(e);
+    if (!e->layout) return;
+
+    BOOL trail = FALSE, inside = FALSE;
+    DWRITE_HIT_TEST_METRICS m;
+    if (FAILED(IDWriteTextLayout_HitTestPoint(e->layout, x - ox,
+                                              y - oy + e->scroll,
+                                              &trail, &inside, &m))) return;
+
+    size_t cu = m.textPosition + (trail ? m.length : 0);
+    ed_set_caret(e, byte_of_u16(e->buf.data, e->buf.len, cu), extend);
+    e->pref_x = x - ox;
+}
+
+void qm_ed_wheel(qm_editor *e, float dy)
+{
+    float total = e->view_h;
+    if (e->layout) {
+        DWRITE_TEXT_METRICS tm;
+        if (SUCCEEDED(IDWriteTextLayout_GetMetrics(e->layout, &tm))) total = tm.height;
+    }
+    e->scroll -= dy * 40.0f;
+    float max_scroll = total - e->view_h;
+    if (max_scroll < 0.0f) max_scroll = 0.0f;
+    if (e->scroll > max_scroll) e->scroll = max_scroll;
+    if (e->scroll < 0.0f) e->scroll = 0.0f;
+}
+
+void qm_ed_blink(qm_editor *e)
+{
+    e->caret_on = !e->caret_on;
+}
+
+/* ---------------------------------------------------------------------- IME */
+
+void qm_ed_ime_start(qm_editor *e)
+{
+    e->composing = 1;
+    e->comp_len = 0;
+    e->dirty = 1;
+}
+
+void qm_ed_ime_compose(qm_editor *e, const WCHAR *s, UINT32 n)
+{
+    if (n == 0) {
+        /* Empty composition string means the IME withdrew it. */
+        e->composing = 0;
+        e->comp_len = 0;
+        e->dirty = 1;
+        return;
+    }
+    if (n > QM_COMP_MAX) n = QM_COMP_MAX;
+    memcpy(e->comp, s, n * sizeof(WCHAR));
+    e->comp_len = n;
+    e->composing = 1;
+    e->dirty = 1;
+    ed_ensure_caret_visible(e);
+}
+
+void qm_ed_ime_result(qm_editor *e, const WCHAR *s, UINT32 n)
+{
+    char *utf8 = (char *)malloc((size_t)n * 4 + 4);
+    if (utf8) {
+        size_t bytes = utf16_to_utf8(s, n, utf8, (size_t)n * 4 + 4);
+        e->composing = 0;
+        e->comp_len = 0;
+        ed_replace_selection(e, utf8, bytes);
+        free(utf8);
+    }
+}
+
+int qm_ed_composing(const qm_editor *e)
+{
+    return e->composing;
+}
+
+/* -------------------------------------------------------------------- paint */
+
+void qm_ed_paint(qm_editor *e, ID2D1RenderTarget *rt,
+                 ID2D1SolidColorBrush *text,
+                 ID2D1SolidColorBrush *sel,
+                 ID2D1SolidColorBrush *accent,
+                 float ox, float oy)
+{
+    if (e->dirty || !e->layout) ed_rebuild_layout(e);
+    if (!e->layout) return;
+
+    float top = oy - e->scroll;
+
+    size_t a, b;
+    ed_sel_range(e, &a, &b);
+
+    if (b > a && !e->composing) {
+        UINT32 ua = (UINT32)u16_of_byte(e->buf.data, e->buf.len, a);
+        UINT32 ub = (UINT32)u16_of_byte(e->buf.data, e->buf.len, b);
+        UINT32 got = 0;
+        DWRITE_HIT_TEST_METRICS rects[32];
+        if (SUCCEEDED(IDWriteTextLayout_HitTestTextRange(e->layout, ua, ub - ua,
+                                                         ox, top, rects, 32, &got))) {
+            for (UINT32 i = 0; i < got; i++) {
+                D2D1_RECT_F r;
+                r.left = rects[i].left;
+                r.top = rects[i].top;
+                r.right = rects[i].left + rects[i].width;
+                r.bottom = rects[i].top + rects[i].height;
+                ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)sel);
+            }
+        }
+    }
+
+    D2D1_POINT_2F at;
+    at.x = ox;
+    at.y = top;
+    ID2D1RenderTarget_DrawTextLayout(rt, at, e->layout, (ID2D1Brush *)text,
+                                     D2D1_DRAW_TEXT_OPTIONS_NONE);
+
+    if (e->composing && e->comp_len > 0) {
+        size_t cu = u16_of_byte(e->buf.data, e->buf.len, e->caret);
+        UINT32 got = 0;
+        DWRITE_HIT_TEST_METRICS rects[8];
+        if (SUCCEEDED(IDWriteTextLayout_HitTestTextRange(e->layout, (UINT32)cu,
+                                                         e->comp_len, ox, top,
+                                                         rects, 8, &got))) {
+            for (UINT32 i = 0; i < got; i++) {
+                D2D1_RECT_F r;
+                r.left = rects[i].left;
+                r.top = rects[i].top + rects[i].height - 2.0f;
+                r.right = rects[i].left + rects[i].width;
+                r.bottom = rects[i].top + rects[i].height;
+                ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)accent);
+            }
+        }
+    }
+
+    if (e->caret_on) {
+        float cx, cy, ch;
+        qm_ed_caret_metrics(e, &cx, &cy, &ch);
+        D2D1_RECT_F r;
+        r.left = ox + cx;
+        r.top = top + cy;
+        r.right = r.left + 1.5f;
+        r.bottom = r.top + ch;
+        ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)accent);
+    }
+}
+
+/* ----------------------------------------------------------------- selftest */
+
+int qm_ed_selftest(void)
+{
+    qm_buffer b;
+    qm_buf_init(&b);
+    int rc = 0;
+
+    /* "a" + U+4E2D + U+1F600 + "b" */
+    const char *sample = "a\xE4\xB8\xAD\xF0\x9F\x98\x80" "b";
+    const size_t sample_len = 1 + 3 + 4 + 1;
+
+    if (qm_buf_set(&b, sample, sample_len) != 0) rc = 1;
+    if (b.len != sample_len) rc = 1;
+
+    /* 4 code points -> 5 UTF-16 units (the emoji is a surrogate pair) */
+    if (u16_of_byte(b.data, b.len, sample_len) != 5) rc = 1;
+    if (u16_of_byte(b.data, b.len, 1) != 1) rc = 1;
+    if (u16_of_byte(b.data, b.len, 4) != 2) rc = 1;
+    if (byte_of_u16(b.data, b.len, 5) != sample_len) rc = 1;
+
+    if (qm_buf_insert(&b, 1, "XY", 2) != 0) rc = 1;
+    if (b.len != sample_len + 2) rc = 1;
+    if (memcmp(b.data, "aXY", 3) != 0) rc = 1;
+
+    if (qm_buf_delete(&b, 1, 2) != 0) rc = 1;
+    if (b.len != sample_len) rc = 1;
+    if (memcmp(b.data, sample, sample_len) != 0) rc = 1;
+
+    if (qm_buf_line_begin(&b, 3) != 0) rc = 1;
+    if (qm_buf_line_end(&b, 0) != sample_len) rc = 1;
+
+    qm_buf_free(&b);
+    return rc;
+}

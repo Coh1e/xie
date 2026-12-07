@@ -26,15 +26,18 @@ build\qm.exe --smoke    # 无窗口自检：建 D2D/DWrite 设备并排版一段
 
 ## 当前状态
 
-M1 进行中。已通过：设备创建、文本排版、窗口骨架、DPI 感知、按需重绘、`--smoke` 自检。
-未做：光标、选区、中文输入法组合串、打开/保存、撤销。
+M1 进行中。已完成：设备创建、文本排版、窗口骨架、DPI 感知、按需重绘、光标、点选与拖动选区、
+方向键/Home/End/Ctrl+左右、Backspace/Delete、剪贴板（C/X/V）、中文输入法组合串内联绘制与候选框跟随、滚轮滚动、`--smoke` 自检。
+
+未做：打开/保存文件、撤销、Markdown 着色、滚动条。手工验收清单见 [test/manual-m1.md](test/manual-m1.md)。
 
 ## 目录
 
 ```
+src/core/buffer.c       文本缓冲（纯 C，无 Windows 依赖）
+src/ui/editor.c         光标、选区、剪贴板、IME、UTF-8↔UTF-16、绘制
+src/ui/window.c         Win32 窗口、消息循环、IME 管道、D2D 资源
 src/app/main.c          入口、DPI 感知、--smoke 分派
-src/ui/window.c         Win32 窗口 + D2D 渲染 + DWrite 排版
 src/ui/com_guids.c      mingw 缺失的 IID 定义（见 ADR-0001）
-src/ui/compat.h         COBJMACROS / 包含顺序约定
 _probe/d2dtest.c        真机可行性探针（保留作证据）
 ```
