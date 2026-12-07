@@ -1,0 +1,37 @@
+# AGENTS.md
+
+Windows 原生 Markdown 编辑器：纯 C11 + Win32 + Direct2D/DirectWrite，自绘、按需重绘。自用为主。
+
+- 设计与验收：`SPEC.md`
+- 术语：`GLOSSARY.md`（改代码时用这里的词，别造近义词）
+- 决策与理由：`docs/adr/`（改这些决定要写新 ADR，不要静默推翻）
+
+## 构建与验证
+
+```powershell
+cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_C_COMPILER="$(where.exe gcc)"
+cmake --build build
+build\qm.exe --smoke      # 无窗口自检，退出码 0 即通过
+```
+
+窗口类行为只能人工验证，清单在 `test/manual-m1.md`。
+
+## 硬约束
+
+- **只写 C**，不引入 C++ 翻译单元（ADR-0002）。第三方库只允许 C ABI 或 vendor 源码，当前只有 `md4c`（尚未接入）。
+- `src/core/` **不得 include `windows.h`** 或任何 COM 头（ADR-0003）。
+- 渲染是**按需重绘**，不要加常驻帧循环（ADR-0001）。
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues in `Coh1e/xie`, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
