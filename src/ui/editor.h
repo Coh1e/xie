@@ -1,29 +1,45 @@
 /* Editor: buffer + caret + selection + IME composition + drawing.
  *
- * Text is stored as UTF-8 in xie_buffer; DirectWrite needs UTF-16, so the
- * layout text is mirrored on rebuild (see ADR-0003 for the layering). */
+ * Layout is per line, not per document. A single IDWriteTextLayout for the
+ * whole file forces DWrite to re-analyse every character on each keystroke
+ * (measured: 0.3us/char, so 32ms at 100k chars). One layout per line means a
+ * keystroke re-lays out one line, and painting touches only visible lines.
+ *
+ * Text is UTF-8 in xie_buffer; each line keeps a UTF-16 mirror for DWrite. */
 #ifndef XIE_UI_EDITOR_H
 #define XIE_UI_EDITOR_H
 
 #include "compat.h"
 #include "../core/buffer.h"
 
+#include <stdint.h>
+
 #define XIE_COMP_MAX 256
+
+typedef struct {
+    size_t start;  /* byte offset of the line in the buffer */
+    size_t len;    /* bytes, newline excluded */
+    uint32_t hash; /* FNV-1a over the line bytes, to reuse layouts */
+    WCHAR *w;      /* UTF-16 mirror, built on demand */
+    UINT32 wlen;
+    IDWriteTextLayout *lay;
+} xie_line;
 
 typedef struct {
     xie_buffer buf;
 
     size_t caret;   /* byte offset, always on a code point boundary */
     size_t anchor;  /* selection origin; == caret when nothing is selected */
-    float pref_x;   /* preferred x for up/down movement */
+    float pref_x;   /* preferred x for up/down movement; < 0 means unset */
 
-    int dirty;      /* layout text needs rebuilding */
+    xie_line *lines;
+    size_t nlines;
+    size_t lines_cap;
+    float line_h;
+
+    uint32_t text_rev; /* bumps on every edit; layouts key off per-line hash */
     float layout_width;
 
-    WCHAR *u16;
-    size_t u16_len;
-    size_t u16_cap;
-    IDWriteTextLayout *layout;
     IDWriteTextFormat *fmt;
     IDWriteFactory *dw;
 
@@ -34,6 +50,8 @@ typedef struct {
     int composing;
     WCHAR comp[XIE_COMP_MAX];
     UINT32 comp_len;
+    IDWriteTextLayout *comp_lay; /* caret line with the composition spliced in */
+    int comp_line;
 
     int caret_on;
     WCHAR pending_high;
@@ -46,10 +64,10 @@ const char *xie_ed_text(const xie_editor *e, size_t *len);
 
 void xie_ed_viewport(xie_editor *e, float w, float h);
 void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
-                 ID2D1SolidColorBrush *text,
-                 ID2D1SolidColorBrush *sel,
-                 ID2D1SolidColorBrush *accent,
-                 float ox, float oy);
+                  ID2D1SolidColorBrush *text,
+                  ID2D1SolidColorBrush *sel,
+                  ID2D1SolidColorBrush *accent,
+                  float ox, float oy);
 
 void xie_ed_key(xie_editor *e, UINT vk, int ctrl, int shift);
 void xie_ed_char(xie_editor *e, WCHAR ch);

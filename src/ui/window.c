@@ -1,4 +1,4 @@
-﻿/* M1 host: Win32 window + Direct2D + DirectWrite, hosting xie_editor.
+/* M1 host: Win32 window + Direct2D + DirectWrite, hosting xie_editor.
  * Owns devices, DPI conversion, the IME plumbing and the message-to-command
  * translation; all document state lives in xie_editor (ADR-0003). */
 #include "compat.h"
@@ -184,7 +184,6 @@ static void app_layout_viewport(void)
 
     if (g.ed.layout_width != w) {
         g.ed.layout_width = w;
-        g.ed.dirty = 1;
     }
     xie_ed_viewport(&g.ed, w, h);
 }
@@ -444,7 +443,6 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         app_update_dpi(hwnd);
         if (g.rt) ID2D1HwndRenderTarget_SetDpi(g.rt, (float)g.dpi, (float)g.dpi);
         app_layout_viewport();
-        g.ed.dirty = 1;
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
     }

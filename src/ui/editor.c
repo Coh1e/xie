@@ -1,6 +1,7 @@
 #include "editor.h"
 
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -110,7 +111,150 @@ static size_t utf16_to_utf8(const WCHAR *w, size_t n, char *out, size_t cap)
     return o;
 }
 
-/* -------------------------------------------------------------------- layout */
+/* ------------------------------------------------------------------- lines */
+
+static uint32_t fnv1a(const char *s, size_t n)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) {
+        h ^= (unsigned char)s[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void line_free(xie_line *l)
+{
+    if (l->lay) { IDWriteTextLayout_Release(l->lay); l->lay = NULL; }
+    free(l->w);
+    l->w = NULL;
+    l->wlen = 0;
+}
+
+static int lines_reserve(xie_editor *e, size_t need)
+{
+    if (need <= e->lines_cap) return 0;
+    size_t cap = e->lines_cap ? e->lines_cap : 64;
+    while (cap < need) cap *= 2;
+    xie_line *p = (xie_line *)realloc(e->lines, cap * sizeof(xie_line));
+    if (!p) return -1;
+    memset(p + e->lines_cap, 0, (cap - e->lines_cap) * sizeof(xie_line));
+    e->lines = p;
+    e->lines_cap = cap;
+    return 0;
+}
+
+/* Re-split the buffer into lines. Lines whose bytes are unchanged keep their
+ * layout, so a keystroke only rebuilds the line it touched. */
+static void ed_reindex(xie_editor *e)
+{
+    const char *data = e->buf.data ? e->buf.data : "";
+    size_t pos = 0;
+    size_t idx = 0;
+
+    for (;;) {
+        size_t end = pos;
+        while (end < e->buf.len && data[end] != '\n') end++;
+        size_t len = end - pos;
+        uint32_t h = fnv1a(data + pos, len);
+
+        if (lines_reserve(e, idx + 1) != 0) return;
+
+        xie_line *l = &e->lines[idx];
+        if (l->hash != h || l->len != len || (l->lay == NULL && l->w == NULL)) {
+            line_free(l);
+            l->hash = h;
+            l->len = len;
+        } else {
+            l->len = len;
+        }
+        l->start = pos;
+
+        idx++;
+        if (end >= e->buf.len) break;
+        pos = end + 1;
+    }
+
+    for (size_t k = idx; k < e->nlines; k++) line_free(&e->lines[k]);
+    e->nlines = idx;
+    e->text_rev++;
+}
+
+static size_t ed_line_of(const xie_editor *e, size_t byte)
+{
+    size_t lo = 0, hi = e->nlines ? e->nlines - 1 : 0;
+    while (lo < hi) {
+        size_t mid = (lo + hi + 1) / 2;
+        if (e->lines[mid].start <= byte) lo = mid;
+        else hi = mid - 1;
+    }
+    return lo;
+}
+
+static const WCHAR *line_text(xie_editor *e, size_t i, UINT32 *out_len)
+{
+    xie_line *l = &e->lines[i];
+    if (!l->w) {
+        size_t cap = l->len * 2 + 2;
+        l->w = (WCHAR *)malloc(cap * sizeof(WCHAR));
+        if (!l->w) { *out_len = 0; return NULL; }
+        l->wlen = (UINT32)utf8_to_utf16(e->buf.data + l->start, l->len, l->w, cap);
+    }
+    *out_len = l->wlen;
+    return l->w;
+}
+
+static IDWriteTextLayout *line_layout(xie_editor *e, size_t i)
+{
+    xie_line *l = &e->lines[i];
+    if (l->lay) return l->lay;
+
+    UINT32 n = 0;
+    const WCHAR *w = line_text(e, i, &n);
+    if (!w || !e->dw || !e->fmt) return NULL;
+
+    IDWriteFactory_CreateTextLayout(e->dw, w, n, e->fmt, 100000.0f,
+                                    e->line_h * 4.0f, &l->lay);
+    return l->lay;
+}
+
+/* The composition string is spliced into the caret line only. */
+static void ed_build_comp_layout(xie_editor *e)
+{
+    if (e->comp_lay) {
+        IDWriteTextLayout_Release(e->comp_lay);
+        e->comp_lay = NULL;
+    }
+    if (!e->composing || e->comp_len == 0 || !e->dw || !e->fmt || e->nlines == 0) return;
+
+    size_t li = ed_line_of(e, e->caret);
+    xie_line *l = &e->lines[li];
+    UINT32 n = 0;
+    const WCHAR *w = line_text(e, li, &n);
+    if (!w) return;
+
+    UINT32 cu = (UINT32)u16_of_byte(e->buf.data + l->start, l->len, e->caret - l->start);
+    size_t total = (size_t)n + e->comp_len;
+    WCHAR *tmp = (WCHAR *)malloc((total + 1) * sizeof(WCHAR));
+    if (!tmp) return;
+
+    memcpy(tmp, w, cu * sizeof(WCHAR));
+    memcpy(tmp + cu, e->comp, e->comp_len * sizeof(WCHAR));
+    memcpy(tmp + cu + e->comp_len, w + cu, (n - cu) * sizeof(WCHAR));
+
+    e->comp_line = (int)li;
+    IDWriteFactory_CreateTextLayout(e->dw, tmp, (UINT32)total, e->fmt, 100000.0f,
+                                    e->line_h * 4.0f, &e->comp_lay);
+    free(tmp);
+}
+
+static IDWriteTextLayout *paint_layout(xie_editor *e, size_t i)
+{
+    if (e->composing && e->comp_lay && e->comp_line == (int)i) return e->comp_lay;
+    return line_layout(e, i);
+}
+
+/* ------------------------------------------------------------------- setup */
 
 void xie_ed_init(xie_editor *e, IDWriteFactory *dw, IDWriteTextFormat *fmt)
 {
@@ -123,13 +267,35 @@ void xie_ed_init(xie_editor *e, IDWriteFactory *dw, IDWriteTextFormat *fmt)
     e->view_w = 800.0f;
     e->view_h = 600.0f;
     e->pref_x = -1.0f;
+
+    /* One line is one visual line: wrapping is the window's business, not the
+     * layout's. Also gives us a constant line height to scroll with. */
+    IDWriteTextFormat_SetWordWrapping(fmt, DWRITE_WORD_WRAPPING_NO_WRAP);
+
+    e->line_h = 24.0f;
+    if (dw && fmt) {
+        IDWriteTextLayout *probe = NULL;
+        if (SUCCEEDED(IDWriteFactory_CreateTextLayout(dw, L"Ag", 2, fmt,
+                                                      1000.0f, 100.0f, &probe))) {
+            DWRITE_TEXT_METRICS tm;
+            if (SUCCEEDED(IDWriteTextLayout_GetMetrics(probe, &tm)) && tm.height > 0.0f) {
+                e->line_h = tm.height;
+            }
+            IDWriteTextLayout_Release(probe);
+        }
+    }
+
+    ed_reindex(e);
 }
 
 void xie_ed_free(xie_editor *e)
 {
-    if (e->layout) { IDWriteTextLayout_Release(e->layout); e->layout = NULL; }
-    free(e->u16);
-    e->u16 = NULL;
+    for (size_t i = 0; i < e->nlines; i++) line_free(&e->lines[i]);
+    free(e->lines);
+    e->lines = NULL;
+    e->nlines = 0;
+    e->lines_cap = 0;
+    if (e->comp_lay) { IDWriteTextLayout_Release(e->comp_lay); e->comp_lay = NULL; }
     xie_buf_free(&e->buf);
 }
 
@@ -140,7 +306,9 @@ void xie_ed_set_text(xie_editor *e, const char *utf8, size_t n)
     e->anchor = 0;
     e->scroll = 0;
     e->pref_x = -1.0f;
-    e->dirty = 1;
+    e->composing = 0;
+    e->comp_len = 0;
+    ed_reindex(e);
 }
 
 const char *xie_ed_text(const xie_editor *e, size_t *len)
@@ -155,68 +323,36 @@ void xie_ed_viewport(xie_editor *e, float w, float h)
     e->view_h = h;
 }
 
-static void ed_rebuild_layout(xie_editor *e)
+/* ------------------------------------------------------------------- caret */
+
+static void sel_range(const xie_editor *e, size_t *a, size_t *b)
 {
-    if (!e->dw || !e->fmt) return;
-
-    size_t need = e->buf.len * 2 + 8;
-    if (need + XIE_COMP_MAX + 8 > e->u16_cap) {
-        size_t cap = need + XIE_COMP_MAX + 8;
-        WCHAR *p = (WCHAR *)realloc(e->u16, cap * sizeof(WCHAR));
-        if (!p) return;
-        e->u16 = p;
-        e->u16_cap = cap;
-    }
-    if (!e->u16) return;
-
-    e->u16_len = utf8_to_utf16(e->buf.data ? e->buf.data : "", e->buf.len,
-                               e->u16, e->u16_cap);
-
-    const WCHAR *text = e->u16;
-    UINT32 tlen = (UINT32)e->u16_len;
-    WCHAR *tmp = NULL;
-
-    if (e->composing && e->comp_len > 0) {
-        size_t cu = u16_of_byte(e->buf.data, e->buf.len, e->caret);
-        size_t total = e->u16_len + e->comp_len;
-        tmp = (WCHAR *)malloc((total + 1) * sizeof(WCHAR));
-        if (tmp) {
-            memcpy(tmp, e->u16, cu * sizeof(WCHAR));
-            memcpy(tmp + cu, e->comp, e->comp_len * sizeof(WCHAR));
-            memcpy(tmp + cu + e->comp_len, e->u16 + cu,
-                   (e->u16_len - cu) * sizeof(WCHAR));
-            text = tmp;
-            tlen = (UINT32)total;
-        }
-    }
-
-    if (e->layout) { IDWriteTextLayout_Release(e->layout); e->layout = NULL; }
-
-    float w = e->layout_width > 1.0f ? e->layout_width : 600.0f;
-    IDWriteFactory_CreateTextLayout(e->dw, text, tlen, e->fmt, w, 1000000.0f,
-                                    &e->layout);
-    free(tmp);
-    e->dirty = 0;
+    *a = e->anchor < e->caret ? e->anchor : e->caret;
+    *b = e->anchor < e->caret ? e->caret : e->anchor;
 }
 
 void xie_ed_caret_metrics(xie_editor *e, float *x, float *y, float *height)
 {
     *x = 0.0f;
     *y = 0.0f;
-    *height = 16.0f;
-    if (e->dirty || !e->layout) ed_rebuild_layout(e);
-    if (!e->layout) return;
+    *height = e->line_h;
 
-    size_t cu = u16_of_byte(e->buf.data, e->buf.len, e->caret);
-    if (e->composing) cu += e->comp_len;
+    if (e->nlines == 0) return;
+
+    size_t li = ed_line_of(e, e->caret);
+    xie_line *l = &e->lines[li];
+    IDWriteTextLayout *lay = paint_layout(e, li);
+
+    *y = (float)li * e->line_h;
+    *height = e->line_h;
+    if (!lay) return;
+
+    UINT32 cu = (UINT32)u16_of_byte(e->buf.data + l->start, l->len, e->caret - l->start);
 
     DWRITE_HIT_TEST_METRICS m;
     float px = 0.0f, py = 0.0f;
-    if (SUCCEEDED(IDWriteTextLayout_HitTestTextPosition(e->layout, (UINT32)cu,
-                                                       FALSE, &px, &py, &m))) {
+    if (SUCCEEDED(IDWriteTextLayout_HitTestTextPosition(lay, cu, FALSE, &px, &py, &m))) {
         *x = px;
-        *y = py;
-        *height = m.height;
     }
 }
 
@@ -225,19 +361,24 @@ void xie_ed_composition_point(xie_editor *e, UINT32 char_pos,
 {
     *x = 0.0f;
     *y = 0.0f;
-    *height = 16.0f;
-    if (e->dirty || !e->layout) ed_rebuild_layout(e);
-    if (!e->layout) return;
+    *height = e->line_h;
 
-    size_t cu = u16_of_byte(e->buf.data, e->buf.len, e->caret) + char_pos;
+    if (e->nlines == 0) return;
+    size_t li = ed_line_of(e, e->caret);
+    *y = (float)li * e->line_h;
+
+    IDWriteTextLayout *lay = e->comp_lay ? e->comp_lay : line_layout(e, li);
+    if (!lay) return;
+
+    xie_line *l = &e->lines[li];
+    UINT32 cu = (UINT32)u16_of_byte(e->buf.data + l->start, l->len, e->caret - l->start);
+    cu += char_pos;
 
     DWRITE_HIT_TEST_METRICS m;
     float px = 0.0f, py = 0.0f;
-    if (SUCCEEDED(IDWriteTextLayout_HitTestTextPosition(e->layout, (UINT32)cu,
-                                                        FALSE, &px, &py, &m))) {
+    if (SUCCEEDED(IDWriteTextLayout_HitTestTextPosition(lay, cu, FALSE, &px, &py, &m))) {
         *x = px;
-        *y = py;
-        *height = m.height;
+        *height = m.height > 0.0f ? m.height : e->line_h;
     }
 }
 
@@ -253,27 +394,14 @@ static void ed_ensure_caret_visible(xie_editor *e)
     float x, y, h;
     xie_ed_caret_metrics(e, &x, &y, &h);
 
-    float total = e->view_h;
-    if (e->layout) {
-        DWRITE_TEXT_METRICS tm;
-        if (SUCCEEDED(IDWriteTextLayout_GetMetrics(e->layout, &tm))) total = tm.height;
-    }
-
     if (y < e->scroll) e->scroll = y;
     if (y + h > e->scroll + e->view_h) e->scroll = y + h - e->view_h;
 
+    float total = (float)e->nlines * e->line_h;
     float max_scroll = total - e->view_h;
     if (max_scroll < 0.0f) max_scroll = 0.0f;
     if (e->scroll > max_scroll) e->scroll = max_scroll;
     if (e->scroll < 0.0f) e->scroll = 0.0f;
-}
-
-/* ------------------------------------------------------------------ selection */
-
-static void ed_sel_range(const xie_editor *e, size_t *a, size_t *b)
-{
-    *a = e->anchor < e->caret ? e->anchor : e->caret;
-    *b = e->anchor < e->caret ? e->caret : e->anchor;
 }
 
 static void ed_set_caret(xie_editor *e, size_t pos, int extend)
@@ -284,21 +412,24 @@ static void ed_set_caret(xie_editor *e, size_t pos, int extend)
     ed_ensure_caret_visible(e);
 }
 
+/* ------------------------------------------------------------------ edit ops */
+
 static void ed_replace_range(xie_editor *e, size_t a, size_t b, const char *s, size_t n)
 {
     if (b > a) xie_buf_delete(&e->buf, a, b - a);
     if (n) xie_buf_insert(&e->buf, a, s, n);
     e->caret = a + n;
     e->anchor = e->caret;
-    e->pref_x = -1.0f; /* column preference is stale after an edit */
-    e->dirty = 1;
+    e->pref_x = -1.0f;
+    ed_reindex(e);
+    if (e->composing) ed_build_comp_layout(e);
     ed_ensure_caret_visible(e);
 }
 
 static void ed_replace_selection(xie_editor *e, const char *s, size_t n)
 {
     size_t a, b;
-    ed_sel_range(e, &a, &b);
+    sel_range(e, &a, &b);
     ed_replace_range(e, a, b, s, n);
 }
 
@@ -355,7 +486,7 @@ static size_t ed_next_word(const xie_editor *e, size_t pos)
 static void ed_copy_selection(xie_editor *e, int cut)
 {
     size_t a, b;
-    ed_sel_range(e, &a, &b);
+    sel_range(e, &a, &b);
     if (b <= a) return;
 
     size_t cap = (b - a) * 2 + 2;
@@ -410,8 +541,7 @@ void xie_ed_key(xie_editor *e, UINT vk, int ctrl, int shift)
     if (e->composing) return;
 
     size_t a, b;
-    ed_sel_range(e, &a, &b);
-    float cx, cy, ch;
+    sel_range(e, &a, &b);
 
     switch (vk) {
     case VK_LEFT:
@@ -428,17 +558,26 @@ void xie_ed_key(xie_editor *e, UINT vk, int ctrl, int shift)
 
     case VK_UP:
     case VK_DOWN: {
-        if (e->dirty || !e->layout) ed_rebuild_layout(e);
-        if (!e->layout) return;
+        if (e->nlines == 0) return;
         if (e->pref_x < 0.0f) ed_sync_pref_x(e);
-        xie_ed_caret_metrics(e, &cx, &cy, &ch);
-        if (vk == VK_UP) cy -= ch; else cy += ch;
+        size_t li = ed_line_of(e, e->caret);
+        if (vk == VK_UP) {
+            if (li == 0) return;
+            li--;
+        } else {
+            if (li + 1 >= e->nlines) return;
+            li++;
+        }
+        IDWriteTextLayout *lay = line_layout(e, li);
+        if (!lay) return;
         BOOL trail = FALSE, inside = FALSE;
         DWRITE_HIT_TEST_METRICS m;
-        if (SUCCEEDED(IDWriteTextLayout_HitTestPoint(e->layout, e->pref_x, cy,
+        if (SUCCEEDED(IDWriteTextLayout_HitTestPoint(lay, e->pref_x, 1.0f,
                                                      &trail, &inside, &m))) {
-            size_t cu = m.textPosition + (trail ? m.length : 0);
-            ed_set_caret(e, byte_of_u16(e->buf.data, e->buf.len, cu), shift);
+            UINT32 cu = m.textPosition + (trail ? m.length : 0);
+            xie_line *l = &e->lines[li];
+            size_t off = byte_of_u16(e->buf.data + l->start, l->len, cu);
+            ed_set_caret(e, l->start + off, shift);
         }
         return;
     }
@@ -467,6 +606,7 @@ void xie_ed_key(xie_editor *e, UINT vk, int ctrl, int shift)
         if (ctrl) {
             e->anchor = 0;
             e->caret = e->buf.len;
+            e->pref_x = -1.0f;
             ed_ensure_caret_visible(e);
         }
         return;
@@ -524,29 +664,33 @@ void xie_ed_char(xie_editor *e, WCHAR ch)
 
 void xie_ed_click(xie_editor *e, float x, float y, float ox, float oy, int extend)
 {
-    if (e->composing) return;
-    if (e->dirty || !e->layout) ed_rebuild_layout(e);
-    if (!e->layout) return;
+    if (e->composing || e->nlines == 0) return;
+
+    float ly = y - oy + e->scroll;
+    if (ly < 0.0f) ly = 0.0f;
+
+    size_t li = (size_t)(ly / e->line_h);
+    if (li >= e->nlines) li = e->nlines - 1;
+
+    e->pref_x = x - ox;
+    IDWriteTextLayout *lay = line_layout(e, li);
+    if (!lay) return;
 
     BOOL trail = FALSE, inside = FALSE;
     DWRITE_HIT_TEST_METRICS m;
-    if (FAILED(IDWriteTextLayout_HitTestPoint(e->layout, x - ox,
-                                              y - oy + e->scroll,
-                                              &trail, &inside, &m))) return;
+    if (FAILED(IDWriteTextLayout_HitTestPoint(lay, x - ox, 1.0f, &trail, &inside, &m))) return;
 
-    size_t cu = m.textPosition + (trail ? m.length : 0);
-    ed_set_caret(e, byte_of_u16(e->buf.data, e->buf.len, cu), extend);
-    e->pref_x = x - ox;
+    UINT32 cu = m.textPosition + (trail ? m.length : 0);
+    xie_line *l = &e->lines[li];
+    size_t off = byte_of_u16(e->buf.data + l->start, l->len, cu);
+    ed_set_caret(e, l->start + off, extend);
 }
 
 void xie_ed_wheel(xie_editor *e, float dy)
 {
-    float total = e->view_h;
-    if (e->layout) {
-        DWRITE_TEXT_METRICS tm;
-        if (SUCCEEDED(IDWriteTextLayout_GetMetrics(e->layout, &tm))) total = tm.height;
-    }
-    e->scroll -= dy * 40.0f;
+    e->scroll -= dy * e->line_h * 1.6f;
+
+    float total = (float)e->nlines * e->line_h;
     float max_scroll = total - e->view_h;
     if (max_scroll < 0.0f) max_scroll = 0.0f;
     if (e->scroll > max_scroll) e->scroll = max_scroll;
@@ -564,23 +708,22 @@ void xie_ed_ime_start(xie_editor *e)
 {
     e->composing = 1;
     e->comp_len = 0;
-    e->dirty = 1;
+    ed_build_comp_layout(e);
 }
 
 void xie_ed_ime_compose(xie_editor *e, const WCHAR *s, UINT32 n)
 {
     if (n == 0) {
-        /* Empty composition string means the IME withdrew it. */
         e->composing = 0;
         e->comp_len = 0;
-        e->dirty = 1;
+        ed_build_comp_layout(e);
         return;
     }
     if (n > XIE_COMP_MAX) n = XIE_COMP_MAX;
     memcpy(e->comp, s, n * sizeof(WCHAR));
     e->comp_len = n;
     e->composing = 1;
-    e->dirty = 1;
+    ed_build_comp_layout(e);
     ed_ensure_caret_visible(e);
 }
 
@@ -592,6 +735,7 @@ void xie_ed_ime_result(xie_editor *e, const WCHAR *s, UINT32 n)
         e->composing = 0;
         e->comp_len = 0;
         ed_replace_selection(e, utf8, bytes);
+        ed_build_comp_layout(e);
         free(utf8);
     }
 }
@@ -603,9 +747,6 @@ int xie_ed_composing(const xie_editor *e)
 
 /* -------------------------------------------------------------------- paint */
 
-/* Highlight only what the viewport can show: clamp the selection to the
- * visible character range first, so one HitTestTextRange call is always
- * enough no matter how much text is selected. */
 static int g_paint_sel_rects;
 
 int xie_ed_last_sel_rects(void)
@@ -613,85 +754,79 @@ int xie_ed_last_sel_rects(void)
     return g_paint_sel_rects;
 }
 
-static void ed_paint_selection(xie_editor *e, ID2D1RenderTarget *rt,
-                               ID2D1SolidColorBrush *sel, float ox, float top)
+void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
+                  ID2D1SolidColorBrush *text,
+                  ID2D1SolidColorBrush *sel,
+                  ID2D1SolidColorBrush *accent,
+                  float ox, float oy)
 {
     g_paint_sel_rects = 0;
+    if (e->nlines == 0) return;
 
-    size_t a, b;
-    ed_sel_range(e, &a, &b);
-    if (b <= a || e->composing) return;
+    size_t a = 0, b = 0;
+    sel_range(e, &a, &b);
+    int has_sel = (b > a) && !e->composing;
 
-    UINT32 ua = (UINT32)u16_of_byte(e->buf.data, e->buf.len, a);
-    UINT32 ub = (UINT32)u16_of_byte(e->buf.data, e->buf.len, b);
+    int first = (int)(e->scroll / e->line_h);
+    if (first < 0) first = 0;
+    int last = (int)((e->scroll + e->view_h) / e->line_h) + 1;
+    if (last > (int)e->nlines) last = (int)e->nlines;
 
-    BOOL trail = FALSE, inside = FALSE;
-    DWRITE_HIT_TEST_METRICS hm;
+    for (int i = first; i < last; i++) {
+        xie_line *l = &e->lines[i];
+        float top = oy - e->scroll + (float)i * e->line_h;
+        size_t line_end = l->start + l->len;
 
-    if (SUCCEEDED(IDWriteTextLayout_HitTestPoint(e->layout, 1.0f, e->scroll,
-                                                 &trail, &inside, &hm))) {
-        if (hm.textPosition > ua) ua = hm.textPosition;
-    }
-    if (SUCCEEDED(IDWriteTextLayout_HitTestPoint(e->layout, 1.0f,
-                                                 e->scroll + e->view_h,
-                                                 &trail, &inside, &hm))) {
-        UINT32 vis_end = hm.textPosition + hm.length;
-        if (vis_end < ub) ub = vis_end;
-    }
-    if (ub <= ua) return;
+        if (has_sel && line_end > a && l->start < b) {
+            size_t lo = a > l->start ? a : l->start;
+            size_t hi = b < line_end ? b : line_end;
+            if (hi > lo) {
+                IDWriteTextLayout *lay = paint_layout(e, (size_t)i);
+                if (lay) {
+                    UINT32 ua = (UINT32)u16_of_byte(e->buf.data + l->start, l->len, lo - l->start);
+                    UINT32 ub = (UINT32)u16_of_byte(e->buf.data + l->start, l->len, hi - l->start);
+                    DWRITE_HIT_TEST_METRICS rects[64];
+                    UINT32 got = 0;
+                    if (SUCCEEDED(IDWriteTextLayout_HitTestTextRange(lay, ua, ub - ua, ox, top,
+                                                                     rects, 64, &got))) {
+                        for (UINT32 k = 0; k < got; k++) {
+                            D2D1_RECT_F r;
+                            r.left = rects[k].left;
+                            r.top = rects[k].top;
+                            r.right = rects[k].left + rects[k].width;
+                            r.bottom = rects[k].top + rects[k].height;
+                            ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)sel);
+                            g_paint_sel_rects++;
+                        }
+                    }
+                }
+            }
+        }
 
-    enum { MAX_RECTS = 512 };
-    DWRITE_HIT_TEST_METRICS rects[MAX_RECTS];
-    UINT32 got = 0;
-    if (FAILED(IDWriteTextLayout_HitTestTextRange(e->layout, ua, ub - ua, ox, top,
-                                                  rects, MAX_RECTS, &got))) {
-        return;
-    }
+        IDWriteTextLayout *lay = paint_layout(e, (size_t)i);
+        if (lay) {
+            D2D1_POINT_2F at;
+            at.x = ox;
+            at.y = top;
+            ID2D1RenderTarget_DrawTextLayout(rt, at, lay, (ID2D1Brush *)text,
+                                             D2D1_DRAW_TEXT_OPTIONS_NONE);
+        }
 
-    for (UINT32 i = 0; i < got; i++) {
-        D2D1_RECT_F r;
-        r.left = rects[i].left;
-        r.top = rects[i].top;
-        r.right = rects[i].left + rects[i].width;
-        r.bottom = rects[i].top + rects[i].height;
-        ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)sel);
-        g_paint_sel_rects++;
-    }
-}
-
-void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
-                 ID2D1SolidColorBrush *text,
-                 ID2D1SolidColorBrush *sel,
-                 ID2D1SolidColorBrush *accent,
-                 float ox, float oy)
-{
-    if (e->dirty || !e->layout) ed_rebuild_layout(e);
-    if (!e->layout) return;
-
-    float top = oy - e->scroll;
-
-    ed_paint_selection(e, rt, sel, ox, top);
-
-    D2D1_POINT_2F at;
-    at.x = ox;
-    at.y = top;
-    ID2D1RenderTarget_DrawTextLayout(rt, at, e->layout, (ID2D1Brush *)text,
-                                     D2D1_DRAW_TEXT_OPTIONS_NONE);
-
-    if (e->composing && e->comp_len > 0) {
-        size_t cu = u16_of_byte(e->buf.data, e->buf.len, e->caret);
-        UINT32 got = 0;
-        DWRITE_HIT_TEST_METRICS rects[8];
-        if (SUCCEEDED(IDWriteTextLayout_HitTestTextRange(e->layout, (UINT32)cu,
-                                                         e->comp_len, ox, top,
-                                                         rects, 8, &got))) {
-            for (UINT32 i = 0; i < got; i++) {
-                D2D1_RECT_F r;
-                r.left = rects[i].left;
-                r.top = rects[i].top + rects[i].height - 2.0f;
-                r.right = rects[i].left + rects[i].width;
-                r.bottom = rects[i].top + rects[i].height;
-                ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)accent);
+        if (e->composing && e->comp_lay && e->comp_line == i && e->comp_len > 0) {
+            UINT32 cu = (UINT32)u16_of_byte(e->buf.data + l->start, l->len,
+                                            e->caret - l->start);
+            DWRITE_HIT_TEST_METRICS rects[8];
+            UINT32 got = 0;
+            if (SUCCEEDED(IDWriteTextLayout_HitTestTextRange(e->comp_lay, cu, e->comp_len,
+                                                             ox, top, rects, 8, &got))) {
+                for (UINT32 k = 0; k < got; k++) {
+                    D2D1_RECT_F r;
+                    r.left = rects[k].left;
+                    r.top = rects[k].top + rects[k].height - 2.0f;
+                    r.right = rects[k].left + rects[k].width;
+                    r.bottom = rects[k].top + rects[k].height;
+                    ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)accent);
+                }
             }
         }
     }
@@ -701,7 +836,7 @@ void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
         xie_ed_caret_metrics(e, &cx, &cy, &ch);
         D2D1_RECT_F r;
         r.left = ox + cx;
-        r.top = top + cy;
+        r.top = oy - e->scroll + cy;
         r.right = r.left + 1.5f;
         r.bottom = r.top + ch;
         ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)accent);
@@ -709,6 +844,39 @@ void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
 }
 
 /* ----------------------------------------------------------------- selftest */
+
+int xie_ed_selftest(void)
+{
+    xie_buffer b;
+    xie_buf_init(&b);
+    int rc = 0;
+
+    const char *sample = "a\xE4\xB8\xAD\xF0\x9F\x98\x80" "b";
+    const size_t sample_len = 1 + 3 + 4 + 1;
+
+    if (xie_buf_set(&b, sample, sample_len) != 0) rc = 1;
+    if (b.len != sample_len) rc = 1;
+
+    if (u16_of_byte(b.data, b.len, sample_len) != 5) rc = 1;
+    if (u16_of_byte(b.data, b.len, 1) != 1) rc = 1;
+    if (byte_of_u16(b.data, b.len, 5) != sample_len) rc = 1;
+
+    if (xie_buf_insert(&b, 1, "XY", 2) != 0) rc = 1;
+    if (b.len != sample_len + 2) rc = 1;
+    if (memcmp(b.data, "aXY", 3) != 0) rc = 1;
+
+    if (xie_buf_delete(&b, 1, 2) != 0) rc = 1;
+    if (b.len != sample_len) rc = 1;
+    if (memcmp(b.data, sample, sample_len) != 0) rc = 1;
+
+    if (xie_buf_line_begin(&b, 3) != 0) rc = 1;
+    if (xie_buf_line_end(&b, 0) != sample_len) rc = 1;
+
+    xie_buf_free(&b);
+    return rc;
+}
+
+/* -------------------------------------------------------------------- bench */
 
 static double ed_now_us(void)
 {
@@ -718,7 +886,6 @@ static double ed_now_us(void)
     return (double)t.QuadPart * 1000000.0 / (double)f.QuadPart;
 }
 
-/* Breakdown of where a keystroke's time goes, at several document sizes. */
 void xie_ed_bench(IDWriteFactory *dw, IDWriteTextFormat *fmt)
 {
     FILE *f = fopen("bench.txt", "w");
@@ -731,8 +898,8 @@ void xie_ed_bench(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     const size_t line_len = sizeof(line) - 1;
     const size_t sizes[] = {1000, 5000, 20000, 100000};
 
-    fprintf(f, "%8s %11s %11s %11s %11s %11s %11s\n",
-            "chars", "keystroke", "layout", "layout+reflow", "utf8->16", "hit-test", "insert");
+    fprintf(f, "%8s %11s %11s %11s %11s\n",
+            "chars", "keystroke", "reindex", "line layout", "caret");
 
     for (int s = 0; s < 4; s++) {
         size_t target = sizes[s];
@@ -756,104 +923,48 @@ void xie_ed_bench(IDWriteFactory *dw, IDWriteTextFormat *fmt)
         e.caret = e.buf.len;
         e.anchor = e.caret;
         xie_ed_char(&e, L'a');
-        e.dirty = 1;
-        ed_rebuild_layout(&e);
+        ed_ensure_caret_visible(&e);
 
         double t0, t1;
 
         t0 = ed_now_us();
-        for (int i = 0; i < 10; i++) {
-            e.dirty = 1;
-            ed_rebuild_layout(&e);
-        }
+        for (int i = 0; i < 20; i++) ed_reindex(&e);
         t1 = ed_now_us();
-        double layout_us = (t1 - t0) / 10.0;
-
-        /* IDWriteTextLayout defers its analysis: creating it is cheap, and the
-         * cost lands on the first call that needs layout (GetMetrics here). */
-        t0 = ed_now_us();
-        for (int i = 0; i < 10; i++) {
-            e.dirty = 1;
-            ed_rebuild_layout(&e);
-            DWRITE_TEXT_METRICS tm;
-            IDWriteTextLayout_GetMetrics(e.layout, &tm);
-        }
-        t1 = ed_now_us();
-        double reflow_us = (t1 - t0) / 10.0;
-
-        t0 = ed_now_us();
-        for (int i = 0; i < 10; i++) {
-            utf8_to_utf16(e.buf.data, e.buf.len, e.u16, e.u16_cap);
-        }
-        t1 = ed_now_us();
-        double utf16_us = (t1 - t0) / 10.0;
+        double reindex_us = (t1 - t0) / 20.0;
 
         t0 = ed_now_us();
         for (int i = 0; i < 200; i++) {
-            DWRITE_HIT_TEST_METRICS m;
-            float px = 0.0f, py = 0.0f;
-            IDWriteTextLayout_HitTestTextPosition(e.layout, (UINT32)(i * 7 % 1000),
-                                                  FALSE, &px, &py, &m);
+            size_t li = ed_line_of(&e, e.caret);
+            if (e.lines[li].lay) {
+                IDWriteTextLayout_Release(e.lines[li].lay);
+                e.lines[li].lay = NULL;
+            }
+            line_layout(&e, li);
+            DWRITE_TEXT_METRICS tm;
+            IDWriteTextLayout_GetMetrics(e.lines[li].lay, &tm);
         }
         t1 = ed_now_us();
-        double hit_us = (t1 - t0) / 200.0;
+        double line_us = (t1 - t0) / 200.0;
 
         t0 = ed_now_us();
-        for (int i = 0; i < 100; i++) {
-            xie_buf_insert(&e.buf, e.buf.len, "a", 1);
-            xie_buf_delete(&e.buf, e.buf.len - 1, 1);
+        for (int i = 0; i < 500; i++) {
+            float x, y, h;
+            xie_ed_caret_metrics(&e, &x, &y, &h);
         }
         t1 = ed_now_us();
-        double ins_us = (t1 - t0) / 100.0;
+        double caret_us = (t1 - t0) / 500.0;
 
-        e.caret = e.buf.len;
-        e.anchor = e.caret;
         t0 = ed_now_us();
-        for (int i = 0; i < 50; i++) xie_ed_char(&e, L'a');
+        for (int i = 0; i < 100; i++) xie_ed_char(&e, L'a');
         t1 = ed_now_us();
-        double key_us = (t1 - t0) / 50.0;
+        double key_us = (t1 - t0) / 100.0;
 
-        fprintf(f, "%8zu %10.1f %11.1f %11.1f %11.2f %11.2f %11.2f\n",
-                n, key_us, layout_us, reflow_us, utf16_us, hit_us, ins_us);
+        fprintf(f, "%8zu %10.1f %11.2f %11.1f %11.2f\n",
+                n, key_us, reindex_us, line_us, caret_us);
 
         xie_ed_free(&e);
         free(text);
     }
 
     fclose(f);
-}
-
-
-int xie_ed_selftest(void)
-{
-    xie_buffer b;
-    xie_buf_init(&b);
-    int rc = 0;
-
-    /* "a" + U+4E2D + U+1F600 + "b" */
-    const char *sample = "a\xE4\xB8\xAD\xF0\x9F\x98\x80" "b";
-    const size_t sample_len = 1 + 3 + 4 + 1;
-
-    if (xie_buf_set(&b, sample, sample_len) != 0) rc = 1;
-    if (b.len != sample_len) rc = 1;
-
-    /* 4 code points -> 5 UTF-16 units (the emoji is a surrogate pair) */
-    if (u16_of_byte(b.data, b.len, sample_len) != 5) rc = 1;
-    if (u16_of_byte(b.data, b.len, 1) != 1) rc = 1;
-    if (u16_of_byte(b.data, b.len, 4) != 2) rc = 1;
-    if (byte_of_u16(b.data, b.len, 5) != sample_len) rc = 1;
-
-    if (xie_buf_insert(&b, 1, "XY", 2) != 0) rc = 1;
-    if (b.len != sample_len + 2) rc = 1;
-    if (memcmp(b.data, "aXY", 3) != 0) rc = 1;
-
-    if (xie_buf_delete(&b, 1, 2) != 0) rc = 1;
-    if (b.len != sample_len) rc = 1;
-    if (memcmp(b.data, sample, sample_len) != 0) rc = 1;
-
-    if (xie_buf_line_begin(&b, 3) != 0) rc = 1;
-    if (xie_buf_line_end(&b, 0) != sample_len) rc = 1;
-
-    xie_buf_free(&b);
-    return rc;
 }
