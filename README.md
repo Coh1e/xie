@@ -31,7 +31,9 @@ build\xie.exe --smoke    # 无窗口自检：建 D2D/DWrite 设备并排版一�
 ## 当前状态
 
 M1 进行中。已完成：设备创建、文本排版、窗口骨架、DPI 感知、按需重绘、光标、点选与拖动选区、
-方向键/Home/End/Ctrl+左右、Backspace/Delete、剪贴板（C/X/V）、中文输入法组合串内联绘制与候选框跟随、滚轮滚动、`--smoke` 自检。
+方向键/Home/End/Ctrl+左右、Backspace/Delete、剪贴板（C/X/V）、中文输入法组合串内联绘制与候选框跟随、滚轮滚动、`F12` 调试覆盖层、`--smoke` 自检。
+
+**中文输入法已在真机验证通过**（候选框定位的坑与解法见 [ADR-0005](docs/adr/0005-ime-candidate-position.md)）。
 
 未做：打开/保存文件、撤销、Markdown 着色、滚动条。手工验收清单见 [test/manual-m1.md](test/manual-m1.md)。
 
