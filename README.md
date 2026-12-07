@@ -7,11 +7,18 @@ Windows 上自用的 Markdown 源码编辑器。纯 C（C11），自绘，本地
 
 ## 构建
 
-需要 CMake 3.20+ 与 MinGW-w64 GCC（本机用 Scoop 的 `mingw-winlibs`，GCC 16.2 UCRT）。
+需要 `gcc`、`mingw32-make`、`cmake` 在 PATH 上。Scoop 装 `mingw-winlibs` 会自动把
+`%USERPROFILE%\scoop\apps\mingw-winlibs\current\bin` 加进用户 PATH（它不用 shim）。
 
 ```powershell
-cmake --preset default     # 编译器路径写在 CMakePresets.json，按需改
+cmake --preset default
 cmake --build build
+```
+
+PATH 是旧的（比如从更新前的终端启动的进程）就先刷新：
+
+```powershell
+$env:PATH = [Environment]::GetEnvironmentVariable('Path','User') + ';' + [Environment]::GetEnvironmentVariable('Path','Machine')
 ```
 
 ## 运行

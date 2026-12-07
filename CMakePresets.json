@@ -3,13 +3,12 @@
   "configurePresets": [
     {
       "name": "default",
-      "displayName": "MinGW-w64 (Scoop winlibs) Release",
+      "displayName": "MinGW-w64 Release",
+      "description": "Uses gcc and mingw32-make from PATH (Scoop's mingw-winlibs puts them there).",
       "generator": "MinGW Makefiles",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_C_COMPILER": "$env{USERPROFILE}/scoop/apps/mingw-winlibs/current/bin/gcc.exe",
-        "CMAKE_MAKE_PROGRAM": "$env{USERPROFILE}/scoop/apps/mingw-winlibs/current/bin/mingw32-make.exe"
+        "CMAKE_BUILD_TYPE": "Release"
       }
     }
   ]

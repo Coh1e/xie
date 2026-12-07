@@ -8,6 +8,9 @@ Windows 原生 Markdown 编辑器：纯 C11 + Win32 + Direct2D/DirectWrite，自
 
 ## 构建与验证
 
+要求 `gcc` / `mingw32-make` / `cmake` 在 PATH 上（Scoop 的 `mingw-winlibs` 会把它们加进用户 PATH）。
+传给 agent 的 shell 如果 PATH 是旧的，先重新读一次用户 PATH，别在 CMake 里写死编译器路径。
+
 ```powershell
 cmake --preset default
 cmake --build build
