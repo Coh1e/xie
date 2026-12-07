@@ -1,0 +1,5 @@
+build/
+*.obj
+*.o
+*.exe
+_probe/*.exe
