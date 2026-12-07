@@ -1,12 +1,13 @@
-﻿/* M1 host: Win32 window + Direct2D + DirectWrite, hosting xie_editor.
- * Owns devices, the IME plumbing and the message-to-command translation;
- * all document state lives in xie_editor (ADR-0003). */
+/* M1 host: Win32 window + Direct2D + DirectWrite, hosting xie_editor.
+ * Owns devices, DPI conversion, the IME plumbing and the message-to-command
+ * translation; all document state lives in xie_editor (ADR-0003). */
 #include "compat.h"
 #include "com_guids.h"
 #include "editor.h"
 #include "window.h"
 
 #include <stdlib.h>
+#include <string.h>
 #include <windowsx.h>
 
 #define XIE_CLASS_NAME L"XieMainWindow"
@@ -26,6 +27,7 @@ typedef struct {
     IDWriteTextFormat *fmt_body;
     xie_editor ed;
     UINT dpi;
+    float scale; /* dpi / 96: DIP -> client pixel */
     int dragging;
 } App;
 
@@ -46,6 +48,33 @@ static const char kSample[] =
     "- \xe5\x88\x97\xe8\xa1\xa8\xe9\xa1\xb9\xe4\xba\x8c\n"
     "\n"
     "> \xe5\xbc\x95\xe7\x94\xa8\n";
+
+/* ---------------------------------------------------------------- DPI */
+
+typedef UINT (WINAPI *PfnGetDpiForWindow)(HWND);
+
+static UINT app_query_dpi(HWND hwnd)
+{
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (user32) {
+        FARPROC proc = GetProcAddress(user32, "GetDpiForWindow");
+        if (proc) {
+            PfnGetDpiForWindow fn;
+            memcpy(&fn, &proc, sizeof(fn));
+            UINT dpi = fn(hwnd);
+            if (dpi) return dpi;
+        }
+    }
+    return 96;
+}
+
+static void app_update_dpi(HWND hwnd)
+{
+    g.dpi = app_query_dpi(hwnd);
+    g.scale = (float)g.dpi / 96.0f;
+}
+
+/* ---------------------------------------------------------------- devices */
 
 static void app_release_rt(void)
 {
@@ -104,8 +133,8 @@ static HRESULT app_ensure_rt(void)
     rtp.type = D2D1_RENDER_TARGET_TYPE_DEFAULT;
     rtp.pixelFormat.format = DXGI_FORMAT_UNKNOWN;
     rtp.pixelFormat.alphaMode = D2D1_ALPHA_MODE_UNKNOWN;
-    rtp.dpiX = 0.0f;
-    rtp.dpiY = 0.0f;
+    rtp.dpiX = (float)g.dpi;
+    rtp.dpiY = (float)g.dpi;
     rtp.usage = D2D1_RENDER_TARGET_USAGE_NONE;
     rtp.minLevel = D2D1_FEATURE_LEVEL_DEFAULT;
 
@@ -128,12 +157,13 @@ static HRESULT app_ensure_rt(void)
     return S_OK;
 }
 
+/* Viewport in DIPs: Direct2D lays out in DIPs, the client rect is in pixels. */
 static void app_layout_viewport(void)
 {
     RECT rc;
     GetClientRect(g.hwnd, &rc);
-    float w = (float)(rc.right - rc.left) - XIE_TEXT_X * 2.0f;
-    float h = (float)(rc.bottom - rc.top) - XIE_TEXT_Y * 2.0f;
+    float w = (float)(rc.right - rc.left) / g.scale - XIE_TEXT_X * 2.0f;
+    float h = (float)(rc.bottom - rc.top) / g.scale - XIE_TEXT_Y * 2.0f;
     if (w < 80.0f) w = 80.0f;
     if (h < 40.0f) h = 40.0f;
 
@@ -157,7 +187,7 @@ static void app_paint(HWND hwnd)
         ID2D1RenderTarget_Clear(rt, &bg);
 
         xie_ed_paint(&g.ed, rt, g.brush_text, g.brush_sel, g.brush_accent,
-                    XIE_TEXT_X, XIE_TEXT_Y);
+                     XIE_TEXT_X, XIE_TEXT_Y);
 
         HRESULT hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
         if (hr == (HRESULT)D2DERR_RECREATE_TARGET) {
@@ -166,6 +196,20 @@ static void app_paint(HWND hwnd)
         }
     }
     EndPaint(hwnd, &ps);
+}
+
+/* ---------------------------------------------------------------- IME */
+
+/* Client point of the caret's top-left, in pixels. */
+static POINT app_caret_client_pixel(void)
+{
+    float cx, cy, ch;
+    xie_ed_caret_metrics(&g.ed, &cx, &cy, &ch);
+
+    POINT pt;
+    pt.x = (LONG)((XIE_TEXT_X + cx) * g.scale);
+    pt.y = (LONG)((XIE_TEXT_Y + cy - g.ed.scroll) * g.scale);
+    return pt;
 }
 
 /* Windows returns UTF-16; the editor stores UTF-8. */
@@ -199,34 +243,45 @@ static void ime_read(HWND hwnd, LPARAM flags)
     ImmReleaseContext(hwnd, himc);
 }
 
-static void ime_place_candidate(HWND hwnd)
+/* Anchor both the (hidden) composition window and the candidate window at the
+ * caret. Microsoft Pinyin ignores the candidate form when the composition
+ * window has never been placed, which leaves the candidate strip floating. */
+static void ime_sync(HWND hwnd)
 {
     HIMC himc = ImmGetContext(hwnd);
     if (!himc) return;
 
-    float cx, cy, ch;
-    xie_ed_caret_metrics(&g.ed, &cx, &cy, &ch);
-
-    POINT pt;
-    pt.x = (LONG)(XIE_TEXT_X + cx);
-    pt.y = (LONG)(XIE_TEXT_Y + cy + ch - g.ed.scroll);
+    POINT pt = app_caret_client_pixel();
     ClientToScreen(hwnd, &pt);
 
-    CANDIDATEFORM cf;
-    ZeroMemory(&cf, sizeof(cf));
-    cf.dwIndex = 0;
-    cf.dwStyle = CFS_CANDIDATEPOS;
-    cf.ptCurrentPos = pt;
-    ImmSetCandidateWindow(himc, &cf);
+    COMPOSITIONFORM comp;
+    ZeroMemory(&comp, sizeof(comp));
+    comp.dwStyle = CFS_POINT;
+    comp.ptCurrentPos = pt;
+    ImmSetCompositionWindow(himc, &comp);
+
+    CANDIDATEFORM cand;
+    ZeroMemory(&cand, sizeof(cand));
+    cand.dwIndex = 0;
+    cand.dwStyle = CFS_CANDIDATEPOS;
+    cand.ptCurrentPos = pt;
+    cand.rcArea.left = pt.x;
+    cand.rcArea.top = pt.y;
+    cand.rcArea.right = pt.x + 2;
+    cand.rcArea.bottom = pt.y + (LONG)(24.0f * g.scale);
+    ImmSetCandidateWindow(himc, &cand);
 
     ImmReleaseContext(hwnd, himc);
 }
+
+/* ---------------------------------------------------------------- messages */
 
 static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_CREATE:
         g.hwnd = hwnd;
+        app_update_dpi(hwnd);
         if (FAILED(app_create_devices())) {
             MessageBoxW(hwnd, L"\u521d\u59cb\u5316 Direct2D/DirectWrite \u5931\u8d25",
                         L"xie", MB_ICONERROR);
@@ -234,7 +289,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         xie_ed_init(&g.ed, g.dw_factory, g.fmt_body);
         xie_ed_set_text(&g.ed, kSample, sizeof(kSample) - 1);
-        xie_ed_viewport(&g.ed, 800.0f, 600.0f);
+        app_layout_viewport();
         SetTimer(hwnd, XIE_TIMER_CARET, 530, NULL);
         return 0;
 
@@ -252,15 +307,14 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_DPICHANGED: {
-        g.dpi = (UINT)LOWORD(wp);
         RECT *rc = (RECT *)lp;
         SetWindowPos(hwnd, NULL, rc->left, rc->top,
                      rc->right - rc->left, rc->bottom - rc->top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
-        if (g.rt) {
-            ID2D1HwndRenderTarget_SetDpi(g.rt, (float)g.dpi, (float)g.dpi);
-            g.ed.dirty = 1;
-        }
+        app_update_dpi(hwnd);
+        if (g.rt) ID2D1HwndRenderTarget_SetDpi(g.rt, (float)g.dpi, (float)g.dpi);
+        app_layout_viewport();
+        g.ed.dirty = 1;
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
     }
@@ -316,16 +370,18 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SetCapture(hwnd);
         g.dragging = 1;
         int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-        xie_ed_click(&g.ed, (float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp),
-                    XIE_TEXT_X, XIE_TEXT_Y, shift);
+        xie_ed_click(&g.ed, (float)GET_X_LPARAM(lp) / g.scale,
+                     (float)GET_Y_LPARAM(lp) / g.scale,
+                     XIE_TEXT_X, XIE_TEXT_Y, shift);
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
     }
 
     case WM_MOUSEMOVE:
         if (g.dragging) {
-            xie_ed_click(&g.ed, (float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp),
-                        XIE_TEXT_X, XIE_TEXT_Y, 1);
+            xie_ed_click(&g.ed, (float)GET_X_LPARAM(lp) / g.scale,
+                         (float)GET_Y_LPARAM(lp) / g.scale,
+                         XIE_TEXT_X, XIE_TEXT_Y, 1);
             InvalidateRect(hwnd, NULL, FALSE);
         }
         return 0;
@@ -339,6 +395,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_MOUSEWHEEL:
         xie_ed_wheel(&g.ed, (float)GET_WHEEL_DELTA_WPARAM(wp) / 120.0f);
+        if (xie_ed_composing(&g.ed)) ime_sync(hwnd);
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
 
@@ -349,13 +406,21 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_IME_STARTCOMPOSITION:
         xie_ed_ime_start(&g.ed);
+        ime_sync(hwnd);
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
 
     case WM_IME_COMPOSITION:
         ime_read(hwnd, lp);
-        ime_place_candidate(hwnd);
+        ime_sync(hwnd);
         InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+
+    case WM_IME_NOTIFY:
+        if (wp == IMN_OPENCANDIDATE || wp == IMN_CHANGECANDIDATE ||
+            wp == IMN_SETCOMPOSITIONWINDOW) {
+            ime_sync(hwnd);
+        }
         return 0;
 
     case WM_IME_CHAR:
@@ -379,6 +444,8 @@ int xie_smoke(void)
     if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) return 2;
 
     int rc = 2;
+    g.dpi = 96;
+    g.scale = 1.0f;
     if (SUCCEEDED(app_create_devices())) {
         rc = 0;
         xie_editor ed;
@@ -407,6 +474,8 @@ int xie_smoke(void)
 int xie_window_run(HINSTANCE inst, int show)
 {
     g.inst = inst;
+    g.dpi = 96;
+    g.scale = 1.0f;
 
     HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) return 1;
