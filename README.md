@@ -10,9 +10,10 @@ Windows 上自用的 Markdown 源码编辑器。纯 C（C11），自绘，本地
 需要 Scoop 的 mingw-w64 gcc（本机已有 15.2.0），CMake 3.20+。
 
 ```powershell
-$env:PATH = 'C:\Users\Neo\scoop\shims;' + $env:PATH
+# mingw-w64 gcc + CMake 3.20+；用 Scoop 装的话先把 shims 加进 PATH
+$env:PATH = "$env:USERPROFILE\scoop\shims;" + $env:PATH
 cmake -S . -B build -G "MinGW Makefiles" `
-  -DCMAKE_C_COMPILER="C:\Users\Neo\scoop\apps\gcc\current\bin\gcc.exe" `
+  -DCMAKE_C_COMPILER="$(where.exe gcc)" `
   -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```

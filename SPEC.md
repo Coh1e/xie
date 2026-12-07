@@ -63,7 +63,7 @@ _probe/          d2dtest.c  (真机验证探针，保留作证据)
 
 ```powershell
 cmake -S . -B build -G "MinGW Makefiles" `
-  -DCMAKE_C_COMPILER="C:/Users/Neo/scoop/apps/gcc/current/bin/gcc.exe"
+  -DCMAKE_C_COMPILER="$(where.exe gcc)"
 cmake --build build
 ```
 
