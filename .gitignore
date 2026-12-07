@@ -3,3 +3,5 @@ build/
 *.o
 *.exe
 _probe/*.exe
+
+bench.txt
