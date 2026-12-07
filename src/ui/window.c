@@ -1,4 +1,4 @@
-/* M1 host: Win32 window + Direct2D + DirectWrite, hosting xie_editor.
+﻿/* M1 host: Win32 window + Direct2D + DirectWrite, hosting xie_editor.
  * Owns devices, DPI conversion, the IME plumbing and the message-to-command
  * translation; all document state lives in xie_editor (ADR-0003). */
 #include "compat.h"
@@ -643,7 +643,7 @@ int xie_smoke(void)
         if (ch <= 0.0f) rc = 4;
 
         xie_ed_set_text(&ed, "", 0);
-        xie_ed_char(&ed, (WCHAR)0x4E2D); /* 涓?*/
+        xie_ed_char(&ed, (WCHAR)0x4E2D); /* 娑?*/
         size_t len = 0;
         const char *text = xie_ed_text(&ed, &len);
         if (len != 3 || memcmp(text, "\xE4\xB8\xAD", 3) != 0) rc = 5;
@@ -668,66 +668,12 @@ int xie_bench(void)
         return 2;
     }
 
-    FILE *f = fopen("bench.txt", "w");
-    if (!f) {
-        app_release_all();
-        CoUninitialize();
-        return 2;
-    }
+    xie_ed_bench(g.dw_factory, g.fmt_body);
 
-    static const char line[] =
-        "\xe8\xbf\x99\xe6\x98\xaf\xe4\xb8\x80\xe8\xa1\x8c\xe7\x94\xa8"
-        "\xe4\xba\x8e\xe5\x8e\x8b\xe6\xb5\x8b\xe7\x9a\x84\xe4\xb8\xad"
-        "\xe6\x96\x87\xe6\x96\x87\xe6\x9c\xac mixed ascii text 123.\n";
-    const size_t line_len = sizeof(line) - 1;
-
-    const size_t sizes[] = {1000, 5000, 20000, 100000};
-
-    for (int s = 0; s < 4; s++) {
-        size_t target = sizes[s];
-        size_t cap = target + line_len + 1;
-        char *text = (char *)malloc(cap);
-        if (!text) break;
-
-        size_t n = 0;
-        while (n < target) {
-            size_t copy = line_len;
-            if (n + copy > target) copy = target - n;
-            memcpy(text + n, line, copy);
-            n += copy;
-        }
-        text[n] = '\0';
-
-        xie_editor ed;
-        xie_ed_init(&ed, g.dw_factory, g.fmt_body);
-        xie_ed_set_text(&ed, text, n);
-        xie_ed_viewport(&ed, 900.0f, 600.0f);
-        ed.caret = ed.buf.len;
-        ed.anchor = ed.caret;
-
-        xie_ed_char(&ed, L'a'); /* warm up: builds the first layout */
-
-        LARGE_INTEGER freq, t0, t1;
-        QueryPerformanceFrequency(&freq);
-        QueryPerformanceCounter(&t0);
-        const int iters = 100;
-        for (int i = 0; i < iters; i++) xie_ed_char(&ed, L'a');
-        QueryPerformanceCounter(&t1);
-
-        double us = ((double)(t1.QuadPart - t0.QuadPart) * 1000000.0 /
-                     (double)freq.QuadPart) / (double)iters;
-        fprintf(f, "%8zu chars: %8.1f us per keystroke\n", n, us);
-
-        xie_ed_free(&ed);
-        free(text);
-    }
-
-    fclose(f);
     app_release_all();
     CoUninitialize();
     return 0;
 }
-
 int xie_window_run(HINSTANCE inst, int show)
 {
     g.inst = inst;

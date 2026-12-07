@@ -1,5 +1,6 @@
 #include "editor.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -708,6 +709,120 @@ void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
 }
 
 /* ----------------------------------------------------------------- selftest */
+
+static double ed_now_us(void)
+{
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&f);
+    return (double)t.QuadPart * 1000000.0 / (double)f.QuadPart;
+}
+
+/* Breakdown of where a keystroke's time goes, at several document sizes. */
+void xie_ed_bench(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    FILE *f = fopen("bench.txt", "w");
+    if (!f) return;
+
+    static const char line[] =
+        "\xe8\xbf\x99\xe6\x98\xaf\xe4\xb8\x80\xe8\xa1\x8c\xe7\x94\xa8"
+        "\xe4\xba\x8e\xe5\x8e\x8b\xe6\xb5\x8b\xe7\x9a\x84\xe4\xb8\xad"
+        "\xe6\x96\x87\xe6\x96\x87\xe6\x9c\xac mixed ascii text 123.\n";
+    const size_t line_len = sizeof(line) - 1;
+    const size_t sizes[] = {1000, 5000, 20000, 100000};
+
+    fprintf(f, "%8s %11s %11s %11s %11s %11s %11s\n",
+            "chars", "keystroke", "layout", "layout+reflow", "utf8->16", "hit-test", "insert");
+
+    for (int s = 0; s < 4; s++) {
+        size_t target = sizes[s];
+        size_t cap = target + line_len + 1;
+        char *text = (char *)malloc(cap);
+        if (!text) break;
+
+        size_t n = 0;
+        while (n < target) {
+            size_t copy = line_len;
+            if (n + copy > target) copy = target - n;
+            memcpy(text + n, line, copy);
+            n += copy;
+        }
+        text[n] = '\0';
+
+        xie_editor e;
+        xie_ed_init(&e, dw, fmt);
+        xie_ed_set_text(&e, text, n);
+        xie_ed_viewport(&e, 900.0f, 600.0f);
+        e.caret = e.buf.len;
+        e.anchor = e.caret;
+        xie_ed_char(&e, L'a');
+        e.dirty = 1;
+        ed_rebuild_layout(&e);
+
+        double t0, t1;
+
+        t0 = ed_now_us();
+        for (int i = 0; i < 10; i++) {
+            e.dirty = 1;
+            ed_rebuild_layout(&e);
+        }
+        t1 = ed_now_us();
+        double layout_us = (t1 - t0) / 10.0;
+
+        /* IDWriteTextLayout defers its analysis: creating it is cheap, and the
+         * cost lands on the first call that needs layout (GetMetrics here). */
+        t0 = ed_now_us();
+        for (int i = 0; i < 10; i++) {
+            e.dirty = 1;
+            ed_rebuild_layout(&e);
+            DWRITE_TEXT_METRICS tm;
+            IDWriteTextLayout_GetMetrics(e.layout, &tm);
+        }
+        t1 = ed_now_us();
+        double reflow_us = (t1 - t0) / 10.0;
+
+        t0 = ed_now_us();
+        for (int i = 0; i < 10; i++) {
+            utf8_to_utf16(e.buf.data, e.buf.len, e.u16, e.u16_cap);
+        }
+        t1 = ed_now_us();
+        double utf16_us = (t1 - t0) / 10.0;
+
+        t0 = ed_now_us();
+        for (int i = 0; i < 200; i++) {
+            DWRITE_HIT_TEST_METRICS m;
+            float px = 0.0f, py = 0.0f;
+            IDWriteTextLayout_HitTestTextPosition(e.layout, (UINT32)(i * 7 % 1000),
+                                                  FALSE, &px, &py, &m);
+        }
+        t1 = ed_now_us();
+        double hit_us = (t1 - t0) / 200.0;
+
+        t0 = ed_now_us();
+        for (int i = 0; i < 100; i++) {
+            xie_buf_insert(&e.buf, e.buf.len, "a", 1);
+            xie_buf_delete(&e.buf, e.buf.len - 1, 1);
+        }
+        t1 = ed_now_us();
+        double ins_us = (t1 - t0) / 100.0;
+
+        e.caret = e.buf.len;
+        e.anchor = e.caret;
+        t0 = ed_now_us();
+        for (int i = 0; i < 50; i++) xie_ed_char(&e, L'a');
+        t1 = ed_now_us();
+        double key_us = (t1 - t0) / 50.0;
+
+        fprintf(f, "%8zu %10.1f %11.1f %11.1f %11.2f %11.2f %11.2f\n",
+                n, key_us, layout_us, reflow_us, utf16_us, hit_us, ins_us);
+
+        xie_ed_free(&e);
+        free(text);
+    }
+
+    fclose(f);
+}
+
 
 int xie_ed_selftest(void)
 {

@@ -76,4 +76,7 @@ int xie_ed_last_sel_rects(void);
 /* Headless invariants check; returns 0 on success. Used by --smoke. */
 int xie_ed_selftest(void);
 
+/* Writes a per-stage performance breakdown to bench.txt (used by --bench). */
+void xie_ed_bench(IDWriteFactory *dw, IDWriteTextFormat *fmt);
+
 #endif /* XIE_UI_EDITOR_H */
