@@ -1,4 +1,4 @@
-# ADR-0001：渲染底座 —— 裸 Win32 + Direct2D/DirectWrite
+﻿# ADR-0001：渲染底座 —— 裸 Win32 + Direct2D/DirectWrite
 
 - 状态：接受
 - 日期：2026-12-07

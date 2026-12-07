@@ -1,12 +1,12 @@
-#ifndef QM_UI_WINDOW_H
-#define QM_UI_WINDOW_H
+﻿#ifndef XIE_UI_WINDOW_H
+#define XIE_UI_WINDOW_H
 
 #include "compat.h"
 
-int qm_window_run(HINSTANCE inst, int show);
+int xie_window_run(HINSTANCE inst, int show);
 
 /* Headless check: creates D2D/DWrite devices and lays out a block, no window.
  * Returns 0 on success. Used by build smoke tests and CI-less verification. */
-int qm_smoke(void);
+int xie_smoke(void);
 
-#endif /* QM_UI_WINDOW_H */
+#endif /* XIE_UI_WINDOW_H */

@@ -1,4 +1,4 @@
-# SPEC — qm（Quiet Markdown，自用）
+# SPEC — xie（自用）
 
 > 一句话：Windows 上纯 C 写的、自绘的、本地文件优先的 Markdown 源码编辑器 + 预览 + 极简笔记树 + backlink。
 
@@ -50,7 +50,7 @@ md4c → 块表（带源区间），块级布局缓存，视口虚拟化（只�
 CMakeLists.txt
 SPEC.md  GLOSSARY.md  docs/adr/
 src/core/        buffer.c doc.c parse.c undo.c index.c   (纯 C，无 windows.h)
-src/font/        qm_font.h  (接口)  fake_font.c  (测试用)
+src/font/        xie_font.h  (接口)  fake_font.c  (测试用)
 src/platform/dwrite/  font_dwrite.c
 src/ui/          window.c ime.c view.c tree.c panels.c com_guids.c
 src/app/         main.c settings.c

@@ -1,4 +1,4 @@
-# ADR-0002：语言与依赖边界 —— 只写 C
+﻿# ADR-0002：语言与依赖边界 —— 只写 C
 
 - 状态：接受
 - 日期：2026-12-07
@@ -25,9 +25,9 @@
 
 ## 后果
 
-- 没有 RAII、没有模板、没有 `std::string`：所有资源手动管，统一用 `qm_release()` 包装 `IUnknown::Release`，所有分配点集中。
+- 没有 RAII、没有模板、没有 `std::string`：所有资源手动管，统一用 `xie_release()` 包装 `IUnknown::Release`，所有分配点集中。
 - 没有异常：所有可能失败的调用返回 `HRESULT` 或错误码，`goto cleanup` 风格的清理。
-- 接口用函数表（`struct qm_font_vtbl`）代替虚函数。
+- 接口用函数表（`struct xie_font_vtbl`）代替虚函数。
 - 好处：编译快、二进制小、依赖面窄；mingw 15.2 对 C11 + COM 支持完整（已实测）。
 
 ## 被否掉的方案

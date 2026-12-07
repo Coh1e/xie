@@ -1,4 +1,4 @@
-# qm
+﻿# xie
 
 Windows 上自用的 Markdown 源码编辑器。纯 C（C11），自绘，本地文件优先。
 
@@ -21,8 +21,8 @@ cmake --build build
 ## 运行
 
 ```powershell
-build\qm.exe            # 窗口
-build\qm.exe --smoke    # 无窗口自检：建 D2D/DWrite 设备并排版一段文本，返回 0 即通过
+build\xie.exe            # 窗口
+build\xie.exe --smoke    # 无窗口自检：建 D2D/DWrite 设备并排版一段文本，返回 0 即通过
 ```
 
 ## 当前状态

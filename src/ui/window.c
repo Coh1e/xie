@@ -1,6 +1,6 @@
-/* M1 host: Win32 window + Direct2D + DirectWrite, hosting qm_editor.
+﻿/* M1 host: Win32 window + Direct2D + DirectWrite, hosting xie_editor.
  * Owns devices, the IME plumbing and the message-to-command translation;
- * all document state lives in qm_editor (ADR-0003). */
+ * all document state lives in xie_editor (ADR-0003). */
 #include "compat.h"
 #include "com_guids.h"
 #include "editor.h"
@@ -9,10 +9,10 @@
 #include <stdlib.h>
 #include <windowsx.h>
 
-#define QM_CLASS_NAME L"QmMainWindow"
-#define QM_TEXT_X 40.0f
-#define QM_TEXT_Y 32.0f
-#define QM_TIMER_CARET 1
+#define XIE_CLASS_NAME L"XieMainWindow"
+#define XIE_TEXT_X 40.0f
+#define XIE_TEXT_Y 32.0f
+#define XIE_TIMER_CARET 1
 
 typedef struct {
     HINSTANCE inst;
@@ -24,7 +24,7 @@ typedef struct {
     ID2D1SolidColorBrush *brush_sel;
     ID2D1SolidColorBrush *brush_accent;
     IDWriteTextFormat *fmt_body;
-    qm_editor ed;
+    xie_editor ed;
     UINT dpi;
     int dragging;
 } App;
@@ -32,7 +32,7 @@ typedef struct {
 static App g;
 
 static const char kSample[] =
-    "# qm\n"
+    "# xie\n"
     "\n"
     "M1: \xe5\x85\x89\xe6\xa0\x87\xe3\x80\x81\xe9\x80\x89\xe5\x8c\xba"
     "\xe3\x80\x81\xe4\xb8\xad\xe6\x96\x87\xe8\xbe\x93\xe5\x85\xa5\xe6\xb3\x95\xe3\x80\x82\n"
@@ -58,7 +58,7 @@ static void app_release_rt(void)
 static void app_release_all(void)
 {
     app_release_rt();
-    qm_ed_free(&g.ed);
+    xie_ed_free(&g.ed);
     if (g.fmt_body) { IDWriteTextFormat_Release(g.fmt_body); g.fmt_body = NULL; }
     if (g.dw_factory) { IDWriteFactory_Release(g.dw_factory); g.dw_factory = NULL; }
     if (g.d2d_factory) { ID2D1Factory_Release(g.d2d_factory); g.d2d_factory = NULL; }
@@ -72,7 +72,7 @@ static HRESULT app_create_devices(void)
     if (FAILED(hr)) return hr;
 
     hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
-                             &QM_IID_IDWriteFactory,
+                             &XIE_IID_IDWriteFactory,
                              (IUnknown **)&g.dw_factory);
     if (FAILED(hr)) return hr;
 
@@ -132,8 +132,8 @@ static void app_layout_viewport(void)
 {
     RECT rc;
     GetClientRect(g.hwnd, &rc);
-    float w = (float)(rc.right - rc.left) - QM_TEXT_X * 2.0f;
-    float h = (float)(rc.bottom - rc.top) - QM_TEXT_Y * 2.0f;
+    float w = (float)(rc.right - rc.left) - XIE_TEXT_X * 2.0f;
+    float h = (float)(rc.bottom - rc.top) - XIE_TEXT_Y * 2.0f;
     if (w < 80.0f) w = 80.0f;
     if (h < 40.0f) h = 40.0f;
 
@@ -141,7 +141,7 @@ static void app_layout_viewport(void)
         g.ed.layout_width = w;
         g.ed.dirty = 1;
     }
-    qm_ed_viewport(&g.ed, w, h);
+    xie_ed_viewport(&g.ed, w, h);
 }
 
 static void app_paint(HWND hwnd)
@@ -156,8 +156,8 @@ static void app_paint(HWND hwnd)
         D2D1_COLOR_F bg = {0.98f, 0.98f, 0.97f, 1.0f};
         ID2D1RenderTarget_Clear(rt, &bg);
 
-        qm_ed_paint(&g.ed, rt, g.brush_text, g.brush_sel, g.brush_accent,
-                    QM_TEXT_X, QM_TEXT_Y);
+        xie_ed_paint(&g.ed, rt, g.brush_text, g.brush_sel, g.brush_accent,
+                    XIE_TEXT_X, XIE_TEXT_Y);
 
         HRESULT hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
         if (hr == (HRESULT)D2DERR_RECREATE_TARGET) {
@@ -174,7 +174,7 @@ static void ime_read(HWND hwnd, LPARAM flags)
     HIMC himc = ImmGetContext(hwnd);
     if (!himc) return;
 
-    WCHAR buf[QM_COMP_MAX];
+    WCHAR buf[XIE_COMP_MAX];
 
     if ((flags & GCS_RESULTSTR) != 0) {
         LONG bytes = ImmGetCompositionStringW(himc, GCS_RESULTSTR, buf,
@@ -182,7 +182,7 @@ static void ime_read(HWND hwnd, LPARAM flags)
         if (bytes > 0) {
             UINT32 n = (UINT32)(bytes / (LONG)sizeof(WCHAR));
             buf[n] = 0;
-            qm_ed_ime_result(&g.ed, buf, n);
+            xie_ed_ime_result(&g.ed, buf, n);
         }
     }
 
@@ -192,7 +192,7 @@ static void ime_read(HWND hwnd, LPARAM flags)
         if (bytes >= 0) {
             UINT32 n = (UINT32)(bytes / (LONG)sizeof(WCHAR));
             buf[n] = 0;
-            qm_ed_ime_compose(&g.ed, buf, n);
+            xie_ed_ime_compose(&g.ed, buf, n);
         }
     }
 
@@ -205,11 +205,11 @@ static void ime_place_candidate(HWND hwnd)
     if (!himc) return;
 
     float cx, cy, ch;
-    qm_ed_caret_metrics(&g.ed, &cx, &cy, &ch);
+    xie_ed_caret_metrics(&g.ed, &cx, &cy, &ch);
 
     POINT pt;
-    pt.x = (LONG)(QM_TEXT_X + cx);
-    pt.y = (LONG)(QM_TEXT_Y + cy + ch - g.ed.scroll);
+    pt.x = (LONG)(XIE_TEXT_X + cx);
+    pt.y = (LONG)(XIE_TEXT_Y + cy + ch - g.ed.scroll);
     ClientToScreen(hwnd, &pt);
 
     CANDIDATEFORM cf;
@@ -229,13 +229,13 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g.hwnd = hwnd;
         if (FAILED(app_create_devices())) {
             MessageBoxW(hwnd, L"\u521d\u59cb\u5316 Direct2D/DirectWrite \u5931\u8d25",
-                        L"qm", MB_ICONERROR);
+                        L"xie", MB_ICONERROR);
             return -1;
         }
-        qm_ed_init(&g.ed, g.dw_factory, g.fmt_body);
-        qm_ed_set_text(&g.ed, kSample, sizeof(kSample) - 1);
-        qm_ed_viewport(&g.ed, 800.0f, 600.0f);
-        SetTimer(hwnd, QM_TIMER_CARET, 530, NULL);
+        xie_ed_init(&g.ed, g.dw_factory, g.fmt_body);
+        xie_ed_set_text(&g.ed, kSample, sizeof(kSample) - 1);
+        xie_ed_viewport(&g.ed, 800.0f, 600.0f);
+        SetTimer(hwnd, XIE_TIMER_CARET, 530, NULL);
         return 0;
 
     case WM_SIZE:
@@ -280,8 +280,8 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_TIMER:
-        if (wp == QM_TIMER_CARET) {
-            qm_ed_blink(&g.ed);
+        if (wp == XIE_TIMER_CARET) {
+            xie_ed_blink(&g.ed);
             InvalidateRect(hwnd, NULL, FALSE);
         }
         return 0;
@@ -297,17 +297,17 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_KEYDOWN: {
-        if (qm_ed_composing(&g.ed)) break;
+        if (xie_ed_composing(&g.ed)) break;
         int ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-        qm_ed_key(&g.ed, (UINT)wp, ctrl, shift);
+        xie_ed_key(&g.ed, (UINT)wp, ctrl, shift);
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
     }
 
     case WM_CHAR:
-        if (qm_ed_composing(&g.ed)) return 0;
-        qm_ed_char(&g.ed, (WCHAR)wp);
+        if (xie_ed_composing(&g.ed)) return 0;
+        xie_ed_char(&g.ed, (WCHAR)wp);
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
 
@@ -316,16 +316,16 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SetCapture(hwnd);
         g.dragging = 1;
         int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-        qm_ed_click(&g.ed, (float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp),
-                    QM_TEXT_X, QM_TEXT_Y, shift);
+        xie_ed_click(&g.ed, (float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp),
+                    XIE_TEXT_X, XIE_TEXT_Y, shift);
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
     }
 
     case WM_MOUSEMOVE:
         if (g.dragging) {
-            qm_ed_click(&g.ed, (float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp),
-                        QM_TEXT_X, QM_TEXT_Y, 1);
+            xie_ed_click(&g.ed, (float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp),
+                        XIE_TEXT_X, XIE_TEXT_Y, 1);
             InvalidateRect(hwnd, NULL, FALSE);
         }
         return 0;
@@ -338,7 +338,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_MOUSEWHEEL:
-        qm_ed_wheel(&g.ed, (float)GET_WHEEL_DELTA_WPARAM(wp) / 120.0f);
+        xie_ed_wheel(&g.ed, (float)GET_WHEEL_DELTA_WPARAM(wp) / 120.0f);
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
 
@@ -348,7 +348,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return DefWindowProcW(hwnd, msg, wp, lp);
 
     case WM_IME_STARTCOMPOSITION:
-        qm_ed_ime_start(&g.ed);
+        xie_ed_ime_start(&g.ed);
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
 
@@ -363,7 +363,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_DESTROY:
-        KillTimer(hwnd, QM_TIMER_CARET);
+        KillTimer(hwnd, XIE_TIMER_CARET);
         app_release_all();
         PostQuitMessage(0);
         return 0;
@@ -371,9 +371,9 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-int qm_smoke(void)
+int xie_smoke(void)
 {
-    if (qm_ed_selftest() != 0) return 3;
+    if (xie_ed_selftest() != 0) return 3;
 
     HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) return 2;
@@ -381,22 +381,22 @@ int qm_smoke(void)
     int rc = 2;
     if (SUCCEEDED(app_create_devices())) {
         rc = 0;
-        qm_editor ed;
-        qm_ed_init(&ed, g.dw_factory, g.fmt_body);
-        qm_ed_set_text(&ed, kSample, sizeof(kSample) - 1);
-        qm_ed_viewport(&ed, 800.0f, 600.0f);
+        xie_editor ed;
+        xie_ed_init(&ed, g.dw_factory, g.fmt_body);
+        xie_ed_set_text(&ed, kSample, sizeof(kSample) - 1);
+        xie_ed_viewport(&ed, 800.0f, 600.0f);
 
         float cx, cy, ch;
-        qm_ed_caret_metrics(&ed, &cx, &cy, &ch);
+        xie_ed_caret_metrics(&ed, &cx, &cy, &ch);
         if (ch <= 0.0f) rc = 4;
 
-        qm_ed_set_text(&ed, "", 0);
-        qm_ed_char(&ed, (WCHAR)0x4E2D); /* 中 */
+        xie_ed_set_text(&ed, "", 0);
+        xie_ed_char(&ed, (WCHAR)0x4E2D); /* 中 */
         size_t len = 0;
-        const char *text = qm_ed_text(&ed, &len);
+        const char *text = xie_ed_text(&ed, &len);
         if (len != 3 || memcmp(text, "\xE4\xB8\xAD", 3) != 0) rc = 5;
 
-        qm_ed_free(&ed);
+        xie_ed_free(&ed);
         app_release_all();
     }
 
@@ -404,7 +404,7 @@ int qm_smoke(void)
     return rc;
 }
 
-int qm_window_run(HINSTANCE inst, int show)
+int xie_window_run(HINSTANCE inst, int show)
 {
     g.inst = inst;
 
@@ -419,11 +419,11 @@ int qm_window_run(HINSTANCE inst, int show)
     wc.hInstance = inst;
     wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32513));
     wc.hbrBackground = NULL;
-    wc.lpszClassName = QM_CLASS_NAME;
+    wc.lpszClassName = XIE_CLASS_NAME;
 
     if (!RegisterClassExW(&wc)) return 1;
 
-    HWND hwnd = CreateWindowExW(0, QM_CLASS_NAME, L"qm",
+    HWND hwnd = CreateWindowExW(0, XIE_CLASS_NAME, L"xie",
                                 WS_OVERLAPPEDWINDOW,
                                 CW_USEDEFAULT, CW_USEDEFAULT, 1100, 760,
                                 NULL, NULL, inst, NULL);

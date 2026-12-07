@@ -1,7 +1,7 @@
-/* Windows/COM include order and C-mode helpers.
+﻿/* Windows/COM include order and C-mode helpers.
  * COBJMACROS must precede dwrite.h or the IDWriteFactory_* helpers vanish. */
-#ifndef QM_UI_COMPAT_H
-#define QM_UI_COMPAT_H
+#ifndef XIE_UI_COMPAT_H
+#define XIE_UI_COMPAT_H
 
 #define COBJMACROS
 
@@ -16,4 +16,4 @@
 #include <d2d1.h>
 #include <dwrite.h>
 
-#endif /* QM_UI_COMPAT_H */
+#endif /* XIE_UI_COMPAT_H */

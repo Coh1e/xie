@@ -1,4 +1,4 @@
-#include "editor.h"
+﻿#include "editor.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -111,10 +111,10 @@ static size_t utf16_to_utf8(const WCHAR *w, size_t n, char *out, size_t cap)
 
 /* -------------------------------------------------------------------- layout */
 
-void qm_ed_init(qm_editor *e, IDWriteFactory *dw, IDWriteTextFormat *fmt)
+void xie_ed_init(xie_editor *e, IDWriteFactory *dw, IDWriteTextFormat *fmt)
 {
     ZeroMemory(e, sizeof(*e));
-    qm_buf_init(&e->buf);
+    xie_buf_init(&e->buf);
     e->dw = dw;
     e->fmt = fmt;
     e->caret_on = 1;
@@ -123,42 +123,42 @@ void qm_ed_init(qm_editor *e, IDWriteFactory *dw, IDWriteTextFormat *fmt)
     e->view_h = 600.0f;
 }
 
-void qm_ed_free(qm_editor *e)
+void xie_ed_free(xie_editor *e)
 {
     if (e->layout) { IDWriteTextLayout_Release(e->layout); e->layout = NULL; }
     free(e->u16);
     e->u16 = NULL;
-    qm_buf_free(&e->buf);
+    xie_buf_free(&e->buf);
 }
 
-void qm_ed_set_text(qm_editor *e, const char *utf8, size_t n)
+void xie_ed_set_text(xie_editor *e, const char *utf8, size_t n)
 {
-    qm_buf_set(&e->buf, utf8, n);
+    xie_buf_set(&e->buf, utf8, n);
     e->caret = 0;
     e->anchor = 0;
     e->scroll = 0;
     e->dirty = 1;
 }
 
-const char *qm_ed_text(const qm_editor *e, size_t *len)
+const char *xie_ed_text(const xie_editor *e, size_t *len)
 {
     if (len) *len = e->buf.len;
     return e->buf.data ? e->buf.data : "";
 }
 
-void qm_ed_viewport(qm_editor *e, float w, float h)
+void xie_ed_viewport(xie_editor *e, float w, float h)
 {
     e->view_w = w;
     e->view_h = h;
 }
 
-static void ed_rebuild_layout(qm_editor *e)
+static void ed_rebuild_layout(xie_editor *e)
 {
     if (!e->dw || !e->fmt) return;
 
     size_t need = e->buf.len * 2 + 8;
-    if (need + QM_COMP_MAX + 8 > e->u16_cap) {
-        size_t cap = need + QM_COMP_MAX + 8;
+    if (need + XIE_COMP_MAX + 8 > e->u16_cap) {
+        size_t cap = need + XIE_COMP_MAX + 8;
         WCHAR *p = (WCHAR *)realloc(e->u16, cap * sizeof(WCHAR));
         if (!p) return;
         e->u16 = p;
@@ -196,7 +196,7 @@ static void ed_rebuild_layout(qm_editor *e)
     e->dirty = 0;
 }
 
-void qm_ed_caret_metrics(qm_editor *e, float *x, float *y, float *height)
+void xie_ed_caret_metrics(xie_editor *e, float *x, float *y, float *height)
 {
     *x = 0.0f;
     *y = 0.0f;
@@ -217,10 +217,10 @@ void qm_ed_caret_metrics(qm_editor *e, float *x, float *y, float *height)
     }
 }
 
-static void ed_ensure_caret_visible(qm_editor *e)
+static void ed_ensure_caret_visible(xie_editor *e)
 {
     float x, y, h;
-    qm_ed_caret_metrics(e, &x, &y, &h);
+    xie_ed_caret_metrics(e, &x, &y, &h);
 
     float total = e->view_h;
     if (e->layout) {
@@ -239,13 +239,13 @@ static void ed_ensure_caret_visible(qm_editor *e)
 
 /* ------------------------------------------------------------------ selection */
 
-static void ed_sel_range(const qm_editor *e, size_t *a, size_t *b)
+static void ed_sel_range(const xie_editor *e, size_t *a, size_t *b)
 {
     *a = e->anchor < e->caret ? e->anchor : e->caret;
     *b = e->anchor < e->caret ? e->caret : e->anchor;
 }
 
-static void ed_set_caret(qm_editor *e, size_t pos, int extend)
+static void ed_set_caret(xie_editor *e, size_t pos, int extend)
 {
     if (pos > e->buf.len) pos = e->buf.len;
     e->caret = pos;
@@ -253,27 +253,27 @@ static void ed_set_caret(qm_editor *e, size_t pos, int extend)
     ed_ensure_caret_visible(e);
 }
 
-static void ed_replace_range(qm_editor *e, size_t a, size_t b, const char *s, size_t n)
+static void ed_replace_range(xie_editor *e, size_t a, size_t b, const char *s, size_t n)
 {
-    if (b > a) qm_buf_delete(&e->buf, a, b - a);
-    if (n) qm_buf_insert(&e->buf, a, s, n);
+    if (b > a) xie_buf_delete(&e->buf, a, b - a);
+    if (n) xie_buf_insert(&e->buf, a, s, n);
     e->caret = a + n;
     e->anchor = e->caret;
     e->dirty = 1;
     ed_ensure_caret_visible(e);
 }
 
-static void ed_replace_selection(qm_editor *e, const char *s, size_t n)
+static void ed_replace_selection(xie_editor *e, const char *s, size_t n)
 {
     size_t a, b;
     ed_sel_range(e, &a, &b);
     ed_replace_range(e, a, b, s, n);
 }
 
-static size_t ed_prev_cp(const qm_editor *e, size_t pos)
+static size_t ed_prev_cp(const xie_editor *e, size_t pos)
 {
     if (pos == 0) return 0;
-    size_t lb = qm_buf_line_begin(&e->buf, pos);
+    size_t lb = xie_buf_line_begin(&e->buf, pos);
     size_t i = lb, prev = lb;
     while (i < pos) {
         prev = i;
@@ -282,7 +282,7 @@ static size_t ed_prev_cp(const qm_editor *e, size_t pos)
     return prev;
 }
 
-static size_t ed_next_cp(const qm_editor *e, size_t pos)
+static size_t ed_next_cp(const xie_editor *e, size_t pos)
 {
     if (pos >= e->buf.len) return e->buf.len;
     size_t i = pos + seq_len(e->buf.data, e->buf.len, pos);
@@ -294,7 +294,7 @@ static int is_space_byte(unsigned char c)
     return c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
 
-static size_t ed_prev_word(const qm_editor *e, size_t pos)
+static size_t ed_prev_word(const xie_editor *e, size_t pos)
 {
     while (pos > 0) {
         size_t p = ed_prev_cp(e, pos);
@@ -309,7 +309,7 @@ static size_t ed_prev_word(const qm_editor *e, size_t pos)
     return pos;
 }
 
-static size_t ed_next_word(const qm_editor *e, size_t pos)
+static size_t ed_next_word(const xie_editor *e, size_t pos)
 {
     while (pos < e->buf.len && is_space_byte((unsigned char)e->buf.data[pos]))
         pos = ed_next_cp(e, pos);
@@ -320,7 +320,7 @@ static size_t ed_next_word(const qm_editor *e, size_t pos)
 
 /* ---------------------------------------------------------------- clipboard */
 
-static void ed_copy_selection(qm_editor *e, int cut)
+static void ed_copy_selection(xie_editor *e, int cut)
 {
     size_t a, b;
     ed_sel_range(e, &a, &b);
@@ -350,7 +350,7 @@ static void ed_copy_selection(qm_editor *e, int cut)
     if (cut) ed_replace_range(e, a, b, "", 0);
 }
 
-static void ed_paste(qm_editor *e)
+static void ed_paste(xie_editor *e)
 {
     if (!OpenClipboard(NULL)) return;
     HANDLE h = GetClipboardData(CF_UNICODETEXT);
@@ -373,7 +373,7 @@ static void ed_paste(qm_editor *e)
 
 /* --------------------------------------------------------------------- keys */
 
-void qm_ed_key(qm_editor *e, UINT vk, int ctrl, int shift)
+void xie_ed_key(xie_editor *e, UINT vk, int ctrl, int shift)
 {
     if (e->composing) return;
 
@@ -396,7 +396,7 @@ void qm_ed_key(qm_editor *e, UINT vk, int ctrl, int shift)
     case VK_DOWN: {
         if (e->dirty || !e->layout) ed_rebuild_layout(e);
         if (!e->layout) return;
-        qm_ed_caret_metrics(e, &cx, &cy, &ch);
+        xie_ed_caret_metrics(e, &cx, &cy, &ch);
         if (vk == VK_UP) cy -= ch; else cy += ch;
         BOOL trail = FALSE, inside = FALSE;
         DWRITE_HIT_TEST_METRICS m;
@@ -409,11 +409,11 @@ void qm_ed_key(qm_editor *e, UINT vk, int ctrl, int shift)
     }
 
     case VK_HOME:
-        ed_set_caret(e, qm_buf_line_begin(&e->buf, e->caret), shift);
+        ed_set_caret(e, xie_buf_line_begin(&e->buf, e->caret), shift);
         return;
 
     case VK_END:
-        ed_set_caret(e, qm_buf_line_end(&e->buf, e->caret), shift);
+        ed_set_caret(e, xie_buf_line_end(&e->buf, e->caret), shift);
         return;
 
     case VK_BACK:
@@ -451,7 +451,7 @@ void qm_ed_key(qm_editor *e, UINT vk, int ctrl, int shift)
     }
 }
 
-void qm_ed_char(qm_editor *e, WCHAR ch)
+void xie_ed_char(xie_editor *e, WCHAR ch)
 {
     if (e->composing) return;
 
@@ -479,7 +479,7 @@ void qm_ed_char(qm_editor *e, WCHAR ch)
     ed_replace_selection(e, utf8, len);
 }
 
-void qm_ed_click(qm_editor *e, float x, float y, float ox, float oy, int extend)
+void xie_ed_click(xie_editor *e, float x, float y, float ox, float oy, int extend)
 {
     if (e->composing) return;
     if (e->dirty || !e->layout) ed_rebuild_layout(e);
@@ -496,7 +496,7 @@ void qm_ed_click(qm_editor *e, float x, float y, float ox, float oy, int extend)
     e->pref_x = x - ox;
 }
 
-void qm_ed_wheel(qm_editor *e, float dy)
+void xie_ed_wheel(xie_editor *e, float dy)
 {
     float total = e->view_h;
     if (e->layout) {
@@ -510,21 +510,21 @@ void qm_ed_wheel(qm_editor *e, float dy)
     if (e->scroll < 0.0f) e->scroll = 0.0f;
 }
 
-void qm_ed_blink(qm_editor *e)
+void xie_ed_blink(xie_editor *e)
 {
     e->caret_on = !e->caret_on;
 }
 
 /* ---------------------------------------------------------------------- IME */
 
-void qm_ed_ime_start(qm_editor *e)
+void xie_ed_ime_start(xie_editor *e)
 {
     e->composing = 1;
     e->comp_len = 0;
     e->dirty = 1;
 }
 
-void qm_ed_ime_compose(qm_editor *e, const WCHAR *s, UINT32 n)
+void xie_ed_ime_compose(xie_editor *e, const WCHAR *s, UINT32 n)
 {
     if (n == 0) {
         /* Empty composition string means the IME withdrew it. */
@@ -533,7 +533,7 @@ void qm_ed_ime_compose(qm_editor *e, const WCHAR *s, UINT32 n)
         e->dirty = 1;
         return;
     }
-    if (n > QM_COMP_MAX) n = QM_COMP_MAX;
+    if (n > XIE_COMP_MAX) n = XIE_COMP_MAX;
     memcpy(e->comp, s, n * sizeof(WCHAR));
     e->comp_len = n;
     e->composing = 1;
@@ -541,7 +541,7 @@ void qm_ed_ime_compose(qm_editor *e, const WCHAR *s, UINT32 n)
     ed_ensure_caret_visible(e);
 }
 
-void qm_ed_ime_result(qm_editor *e, const WCHAR *s, UINT32 n)
+void xie_ed_ime_result(xie_editor *e, const WCHAR *s, UINT32 n)
 {
     char *utf8 = (char *)malloc((size_t)n * 4 + 4);
     if (utf8) {
@@ -553,14 +553,14 @@ void qm_ed_ime_result(qm_editor *e, const WCHAR *s, UINT32 n)
     }
 }
 
-int qm_ed_composing(const qm_editor *e)
+int xie_ed_composing(const xie_editor *e)
 {
     return e->composing;
 }
 
 /* -------------------------------------------------------------------- paint */
 
-void qm_ed_paint(qm_editor *e, ID2D1RenderTarget *rt,
+void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
                  ID2D1SolidColorBrush *text,
                  ID2D1SolidColorBrush *sel,
                  ID2D1SolidColorBrush *accent,
@@ -618,7 +618,7 @@ void qm_ed_paint(qm_editor *e, ID2D1RenderTarget *rt,
 
     if (e->caret_on) {
         float cx, cy, ch;
-        qm_ed_caret_metrics(e, &cx, &cy, &ch);
+        xie_ed_caret_metrics(e, &cx, &cy, &ch);
         D2D1_RECT_F r;
         r.left = ox + cx;
         r.top = top + cy;
@@ -630,17 +630,17 @@ void qm_ed_paint(qm_editor *e, ID2D1RenderTarget *rt,
 
 /* ----------------------------------------------------------------- selftest */
 
-int qm_ed_selftest(void)
+int xie_ed_selftest(void)
 {
-    qm_buffer b;
-    qm_buf_init(&b);
+    xie_buffer b;
+    xie_buf_init(&b);
     int rc = 0;
 
     /* "a" + U+4E2D + U+1F600 + "b" */
     const char *sample = "a\xE4\xB8\xAD\xF0\x9F\x98\x80" "b";
     const size_t sample_len = 1 + 3 + 4 + 1;
 
-    if (qm_buf_set(&b, sample, sample_len) != 0) rc = 1;
+    if (xie_buf_set(&b, sample, sample_len) != 0) rc = 1;
     if (b.len != sample_len) rc = 1;
 
     /* 4 code points -> 5 UTF-16 units (the emoji is a surrogate pair) */
@@ -649,17 +649,17 @@ int qm_ed_selftest(void)
     if (u16_of_byte(b.data, b.len, 4) != 2) rc = 1;
     if (byte_of_u16(b.data, b.len, 5) != sample_len) rc = 1;
 
-    if (qm_buf_insert(&b, 1, "XY", 2) != 0) rc = 1;
+    if (xie_buf_insert(&b, 1, "XY", 2) != 0) rc = 1;
     if (b.len != sample_len + 2) rc = 1;
     if (memcmp(b.data, "aXY", 3) != 0) rc = 1;
 
-    if (qm_buf_delete(&b, 1, 2) != 0) rc = 1;
+    if (xie_buf_delete(&b, 1, 2) != 0) rc = 1;
     if (b.len != sample_len) rc = 1;
     if (memcmp(b.data, sample, sample_len) != 0) rc = 1;
 
-    if (qm_buf_line_begin(&b, 3) != 0) rc = 1;
-    if (qm_buf_line_end(&b, 0) != sample_len) rc = 1;
+    if (xie_buf_line_begin(&b, 3) != 0) rc = 1;
+    if (xie_buf_line_end(&b, 0) != sample_len) rc = 1;
 
-    qm_buf_free(&b);
+    xie_buf_free(&b);
     return rc;
 }
