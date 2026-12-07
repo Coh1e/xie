@@ -336,10 +336,10 @@ static void app_paint_debug(ID2D1RenderTarget *rt)
     swprintf(buf, 512,
              L"dpi=%u scale=%.2f  composing=%d comp_len=%u  ime_syncs=%d\n"
              L"caret px=(%ld,%ld)  screen=(%ld,%ld)  scroll=%.1f\n"
-             L"layout_w=%.1f  cand_off=(%d,%d)   [Ctrl/Shift+wheel while composing]",
+             L"layout_w=%.1f  cand_off=(%d,%d)  sel_rects=%d   [Ctrl/Shift+wheel while composing]",
              g.dpi, g.scale, xie_ed_composing(&g.ed), g.ed.comp_len, g_ime_syncs,
              (long)c.x, (long)c.y, (long)s.x, (long)s.y, g.ed.scroll,
-             g.ed.layout_width, g_cand_dx, g_cand_dy);
+             g.ed.layout_width, g_cand_dx, g_cand_dy, xie_ed_last_sel_rects());
 
     IDWriteTextLayout *lay = NULL;
     IDWriteFactory_CreateTextLayout(g.dw_factory, buf, (UINT32)wcslen(buf),

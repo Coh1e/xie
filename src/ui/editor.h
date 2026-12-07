@@ -70,6 +70,9 @@ void xie_ed_caret_metrics(xie_editor *e, float *x, float *y, float *height);
 void xie_ed_composition_point(xie_editor *e, UINT32 char_pos,
                               float *x, float *y, float *height);
 
+/* Number of selection rects drawn by the last paint (F12 diagnostics). */
+int xie_ed_last_sel_rects(void);
+
 /* Headless invariants check; returns 0 on success. Used by --smoke. */
 int xie_ed_selftest(void);
 

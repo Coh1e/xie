@@ -602,6 +602,62 @@ int xie_ed_composing(const xie_editor *e)
 
 /* -------------------------------------------------------------------- paint */
 
+/* Highlight only what the viewport can show: clamp the selection to the
+ * visible character range first, so one HitTestTextRange call is always
+ * enough no matter how much text is selected. */
+static int g_paint_sel_rects;
+
+int xie_ed_last_sel_rects(void)
+{
+    return g_paint_sel_rects;
+}
+
+static void ed_paint_selection(xie_editor *e, ID2D1RenderTarget *rt,
+                               ID2D1SolidColorBrush *sel, float ox, float top)
+{
+    g_paint_sel_rects = 0;
+
+    size_t a, b;
+    ed_sel_range(e, &a, &b);
+    if (b <= a || e->composing) return;
+
+    UINT32 ua = (UINT32)u16_of_byte(e->buf.data, e->buf.len, a);
+    UINT32 ub = (UINT32)u16_of_byte(e->buf.data, e->buf.len, b);
+
+    BOOL trail = FALSE, inside = FALSE;
+    DWRITE_HIT_TEST_METRICS hm;
+
+    if (SUCCEEDED(IDWriteTextLayout_HitTestPoint(e->layout, 1.0f, e->scroll,
+                                                 &trail, &inside, &hm))) {
+        if (hm.textPosition > ua) ua = hm.textPosition;
+    }
+    if (SUCCEEDED(IDWriteTextLayout_HitTestPoint(e->layout, 1.0f,
+                                                 e->scroll + e->view_h,
+                                                 &trail, &inside, &hm))) {
+        UINT32 vis_end = hm.textPosition + hm.length;
+        if (vis_end < ub) ub = vis_end;
+    }
+    if (ub <= ua) return;
+
+    enum { MAX_RECTS = 512 };
+    DWRITE_HIT_TEST_METRICS rects[MAX_RECTS];
+    UINT32 got = 0;
+    if (FAILED(IDWriteTextLayout_HitTestTextRange(e->layout, ua, ub - ua, ox, top,
+                                                  rects, MAX_RECTS, &got))) {
+        return;
+    }
+
+    for (UINT32 i = 0; i < got; i++) {
+        D2D1_RECT_F r;
+        r.left = rects[i].left;
+        r.top = rects[i].top;
+        r.right = rects[i].left + rects[i].width;
+        r.bottom = rects[i].top + rects[i].height;
+        ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)sel);
+        g_paint_sel_rects++;
+    }
+}
+
 void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
                  ID2D1SolidColorBrush *text,
                  ID2D1SolidColorBrush *sel,
@@ -613,52 +669,7 @@ void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
 
     float top = oy - e->scroll;
 
-    size_t a, b;
-    ed_sel_range(e, &a, &b);
-
-    if (b > a && !e->composing) {
-        UINT32 ua = (UINT32)u16_of_byte(e->buf.data, e->buf.len, a);
-        UINT32 ub = (UINT32)u16_of_byte(e->buf.data, e->buf.len, b);
-
-        /* HitTestTextRange writes at most `cap` rects; a selection longer than
-         * one batch used to stop being highlighted after ~32 lines. Keep
-         * asking from where the previous batch ended. */
-        enum { RECT_BATCH = 64 };
-        DWRITE_HIT_TEST_METRICS rects[RECT_BATCH];
-        UINT32 pos = ua;
-
-        while (pos < ub) {
-            UINT32 got = 0;
-            if (FAILED(IDWriteTextLayout_HitTestTextRange(e->layout, pos, ub - pos,
-                                                          ox, top, rects, RECT_BATCH,
-                                                          &got)) ||
-                got == 0) {
-                break;
-            }
-
-            UINT32 next = pos;
-            for (UINT32 i = 0; i < got; i++) {
-                UINT32 end = rects[i].textPosition + rects[i].length;
-                if (end > next) next = end;
-
-                float vis_top = top;
-                float vis_bottom = top + e->view_h;
-                if (rects[i].top >= vis_bottom) continue;
-                if (rects[i].top + rects[i].height <= vis_top) continue;
-
-                D2D1_RECT_F r;
-                r.left = rects[i].left;
-                r.top = rects[i].top;
-                r.right = rects[i].left + rects[i].width;
-                r.bottom = rects[i].top + rects[i].height;
-                ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)sel);
-            }
-
-            if (next <= pos) break;
-            pos = next;
-            if (got < RECT_BATCH) break;
-        }
-    }
+    ed_paint_selection(e, rt, sel, ox, top);
 
     D2D1_POINT_2F at;
     at.x = ox;
