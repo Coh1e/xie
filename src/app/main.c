@@ -1,4 +1,4 @@
-﻿#include "ui/window.h"
+#include "ui/window.h"
 
 #include <string.h>
 #include <wchar.h>
@@ -24,6 +24,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 
     if (cmdline && wcsstr(cmdline, L"--smoke") != NULL) {
         return xie_smoke();
+    }
+
+    if (cmdline && wcsstr(cmdline, L"--bench") != NULL) {
+        return xie_bench();
     }
 
     enable_per_monitor_v2();

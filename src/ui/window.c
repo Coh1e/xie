@@ -392,6 +392,19 @@ static BOOL ime_query_char_position(IMECHARPOSITION *info)
     return TRUE;
 }
 
+/* Invalidate just the caret cell while blinking instead of the whole window. */
+static void app_invalidate_caret(void)
+{
+    float x, y, h;
+    xie_ed_caret_metrics(&g.ed, &x, &y, &h);
+    RECT rc;
+    rc.left = (LONG)((XIE_TEXT_X + x) * g.scale) - 2;
+    rc.top = (LONG)((XIE_TEXT_Y + y - g.ed.scroll) * g.scale) - 2;
+    rc.right = rc.left + (LONG)(6.0f * g.scale) + 4;
+    rc.bottom = rc.top + (LONG)(h * g.scale) + 4;
+    InvalidateRect(g.hwnd, &rc, FALSE);
+}
+
 /* ---------------------------------------------------------------- messages */
 static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -453,7 +466,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (wp == XIE_TIMER_CARET) {
             xie_ed_blink(&g.ed);
-            InvalidateRect(hwnd, NULL, FALSE);
+            app_invalidate_caret();
         }
         return 0;
 
@@ -641,6 +654,78 @@ int xie_smoke(void)
 
     CoUninitialize();
     return rc;
+}
+
+int xie_bench(void)
+{
+    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) return 2;
+
+    g.dpi = 96;
+    g.scale = 1.0f;
+    if (FAILED(app_create_devices())) {
+        CoUninitialize();
+        return 2;
+    }
+
+    FILE *f = fopen("bench.txt", "w");
+    if (!f) {
+        app_release_all();
+        CoUninitialize();
+        return 2;
+    }
+
+    static const char line[] =
+        "\xe8\xbf\x99\xe6\x98\xaf\xe4\xb8\x80\xe8\xa1\x8c\xe7\x94\xa8"
+        "\xe4\xba\x8e\xe5\x8e\x8b\xe6\xb5\x8b\xe7\x9a\x84\xe4\xb8\xad"
+        "\xe6\x96\x87\xe6\x96\x87\xe6\x9c\xac mixed ascii text 123.\n";
+    const size_t line_len = sizeof(line) - 1;
+
+    const size_t sizes[] = {1000, 5000, 20000, 100000};
+
+    for (int s = 0; s < 4; s++) {
+        size_t target = sizes[s];
+        size_t cap = target + line_len + 1;
+        char *text = (char *)malloc(cap);
+        if (!text) break;
+
+        size_t n = 0;
+        while (n < target) {
+            size_t copy = line_len;
+            if (n + copy > target) copy = target - n;
+            memcpy(text + n, line, copy);
+            n += copy;
+        }
+        text[n] = '\0';
+
+        xie_editor ed;
+        xie_ed_init(&ed, g.dw_factory, g.fmt_body);
+        xie_ed_set_text(&ed, text, n);
+        xie_ed_viewport(&ed, 900.0f, 600.0f);
+        ed.caret = ed.buf.len;
+        ed.anchor = ed.caret;
+
+        xie_ed_char(&ed, L'a'); /* warm up: builds the first layout */
+
+        LARGE_INTEGER freq, t0, t1;
+        QueryPerformanceFrequency(&freq);
+        QueryPerformanceCounter(&t0);
+        const int iters = 100;
+        for (int i = 0; i < iters; i++) xie_ed_char(&ed, L'a');
+        QueryPerformanceCounter(&t1);
+
+        double us = ((double)(t1.QuadPart - t0.QuadPart) * 1000000.0 /
+                     (double)freq.QuadPart) / (double)iters;
+        fprintf(f, "%8zu chars: %8.1f us per keystroke\n", n, us);
+
+        xie_ed_free(&ed);
+        free(text);
+    }
+
+    fclose(f);
+    app_release_all();
+    CoUninitialize();
+    return 0;
 }
 
 int xie_window_run(HINSTANCE inst, int show)

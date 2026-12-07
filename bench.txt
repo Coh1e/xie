@@ -1,0 +1,4 @@
+    1000 chars:    330.4 us per keystroke
+    5000 chars:   1435.3 us per keystroke
+   20000 chars:   6085.2 us per keystroke
+  100000 chars:  32588.0 us per keystroke

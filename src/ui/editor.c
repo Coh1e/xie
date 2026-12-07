@@ -121,6 +121,7 @@ void xie_ed_init(xie_editor *e, IDWriteFactory *dw, IDWriteTextFormat *fmt)
     e->layout_width = 800.0f;
     e->view_w = 800.0f;
     e->view_h = 600.0f;
+    e->pref_x = -1.0f;
 }
 
 void xie_ed_free(xie_editor *e)
@@ -137,6 +138,7 @@ void xie_ed_set_text(xie_editor *e, const char *utf8, size_t n)
     e->caret = 0;
     e->anchor = 0;
     e->scroll = 0;
+    e->pref_x = -1.0f;
     e->dirty = 1;
 }
 
@@ -238,6 +240,13 @@ void xie_ed_composition_point(xie_editor *e, UINT32 char_pos,
     }
 }
 
+static void ed_sync_pref_x(xie_editor *e)
+{
+    float x, y, h;
+    xie_ed_caret_metrics(e, &x, &y, &h);
+    e->pref_x = x;
+}
+
 static void ed_ensure_caret_visible(xie_editor *e)
 {
     float x, y, h;
@@ -280,6 +289,7 @@ static void ed_replace_range(xie_editor *e, size_t a, size_t b, const char *s, s
     if (n) xie_buf_insert(&e->buf, a, s, n);
     e->caret = a + n;
     e->anchor = e->caret;
+    e->pref_x = -1.0f; /* column preference is stale after an edit */
     e->dirty = 1;
     ed_ensure_caret_visible(e);
 }
@@ -406,17 +416,20 @@ void xie_ed_key(xie_editor *e, UINT vk, int ctrl, int shift)
     case VK_LEFT:
         if (!shift && b > a) ed_set_caret(e, a, 0);
         else ed_set_caret(e, ctrl ? ed_prev_word(e, e->caret) : ed_prev_cp(e, e->caret), shift);
+        ed_sync_pref_x(e);
         return;
 
     case VK_RIGHT:
         if (!shift && b > a) ed_set_caret(e, b, 0);
         else ed_set_caret(e, ctrl ? ed_next_word(e, e->caret) : ed_next_cp(e, e->caret), shift);
+        ed_sync_pref_x(e);
         return;
 
     case VK_UP:
     case VK_DOWN: {
         if (e->dirty || !e->layout) ed_rebuild_layout(e);
         if (!e->layout) return;
+        if (e->pref_x < 0.0f) ed_sync_pref_x(e);
         xie_ed_caret_metrics(e, &cx, &cy, &ch);
         if (vk == VK_UP) cy -= ch; else cy += ch;
         BOOL trail = FALSE, inside = FALSE;
@@ -431,10 +444,12 @@ void xie_ed_key(xie_editor *e, UINT vk, int ctrl, int shift)
 
     case VK_HOME:
         ed_set_caret(e, xie_buf_line_begin(&e->buf, e->caret), shift);
+        ed_sync_pref_x(e);
         return;
 
     case VK_END:
         ed_set_caret(e, xie_buf_line_end(&e->buf, e->caret), shift);
+        ed_sync_pref_x(e);
         return;
 
     case VK_BACK:
@@ -477,6 +492,12 @@ void xie_ed_char(xie_editor *e, WCHAR ch)
     if (e->composing) return;
 
     if (ch == L'\r') ch = L'\n';
+
+    /* WM_CHAR also delivers control codes: Backspace (0x08), Ctrl+A (0x01),
+     * Ctrl+C/V/X (0x03/0x16/0x18), Esc (0x1B). Those are commands, not text —
+     * inserting them replaced the selection, which read as "Ctrl+A clears the
+     * screen" and "Ctrl+C cuts". */
+    if ((ch < 0x20 && ch != L'\n' && ch != L'\t') || ch == 0x7F) return;
 
     if (ch >= 0xD800 && ch <= 0xDBFF) {
         e->pending_high = ch;
