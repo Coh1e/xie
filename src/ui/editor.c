@@ -619,11 +619,33 @@ void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
     if (b > a && !e->composing) {
         UINT32 ua = (UINT32)u16_of_byte(e->buf.data, e->buf.len, a);
         UINT32 ub = (UINT32)u16_of_byte(e->buf.data, e->buf.len, b);
-        UINT32 got = 0;
-        DWRITE_HIT_TEST_METRICS rects[32];
-        if (SUCCEEDED(IDWriteTextLayout_HitTestTextRange(e->layout, ua, ub - ua,
-                                                         ox, top, rects, 32, &got))) {
+
+        /* HitTestTextRange writes at most `cap` rects; a selection longer than
+         * one batch used to stop being highlighted after ~32 lines. Keep
+         * asking from where the previous batch ended. */
+        enum { RECT_BATCH = 64 };
+        DWRITE_HIT_TEST_METRICS rects[RECT_BATCH];
+        UINT32 pos = ua;
+
+        while (pos < ub) {
+            UINT32 got = 0;
+            if (FAILED(IDWriteTextLayout_HitTestTextRange(e->layout, pos, ub - pos,
+                                                          ox, top, rects, RECT_BATCH,
+                                                          &got)) ||
+                got == 0) {
+                break;
+            }
+
+            UINT32 next = pos;
             for (UINT32 i = 0; i < got; i++) {
+                UINT32 end = rects[i].textPosition + rects[i].length;
+                if (end > next) next = end;
+
+                float vis_top = top;
+                float vis_bottom = top + e->view_h;
+                if (rects[i].top >= vis_bottom) continue;
+                if (rects[i].top + rects[i].height <= vis_top) continue;
+
                 D2D1_RECT_F r;
                 r.left = rects[i].left;
                 r.top = rects[i].top;
@@ -631,6 +653,10 @@ void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
                 r.bottom = rects[i].top + rects[i].height;
                 ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)sel);
             }
+
+            if (next <= pos) break;
+            pos = next;
+            if (got < RECT_BATCH) break;
         }
     }
 
