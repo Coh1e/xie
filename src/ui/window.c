@@ -6,8 +6,10 @@
 #include "editor.h"
 #include "window.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 #include <windowsx.h>
 
 #define XIE_CLASS_NAME L"XieMainWindow"
@@ -25,6 +27,7 @@ typedef struct {
     ID2D1SolidColorBrush *brush_sel;
     ID2D1SolidColorBrush *brush_accent;
     IDWriteTextFormat *fmt_body;
+    IDWriteTextFormat *fmt_debug;
     xie_editor ed;
     UINT dpi;
     float scale; /* dpi / 96: DIP -> client pixel */
@@ -32,6 +35,8 @@ typedef struct {
 } App;
 
 static App g;
+static int g_debug;
+static int g_ime_syncs;
 
 static const char kSample[] =
     "# xie\n"
@@ -89,6 +94,7 @@ static void app_release_all(void)
     app_release_rt();
     xie_ed_free(&g.ed);
     if (g.fmt_body) { IDWriteTextFormat_Release(g.fmt_body); g.fmt_body = NULL; }
+    if (g.fmt_debug) { IDWriteTextFormat_Release(g.fmt_debug); g.fmt_debug = NULL; }
     if (g.dw_factory) { IDWriteFactory_Release(g.dw_factory); g.dw_factory = NULL; }
     if (g.d2d_factory) { ID2D1Factory_Release(g.d2d_factory); g.d2d_factory = NULL; }
 }
@@ -112,6 +118,10 @@ static HRESULT app_create_devices(void)
 
     IDWriteTextFormat_SetLineSpacing(g.fmt_body, DWRITE_LINE_SPACING_METHOD_UNIFORM,
                                      24.0f, 18.0f);
+
+    IDWriteFactory_CreateTextFormat(g.dw_factory, L"Consolas", NULL,
+            DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"en-US", &g.fmt_debug);
     return S_OK;
 }
 
@@ -174,6 +184,8 @@ static void app_layout_viewport(void)
     xie_ed_viewport(&g.ed, w, h);
 }
 
+static void app_paint_debug(ID2D1RenderTarget *rt);
+
 static void app_paint(HWND hwnd)
 {
     PAINTSTRUCT ps;
@@ -188,6 +200,8 @@ static void app_paint(HWND hwnd)
 
         xie_ed_paint(&g.ed, rt, g.brush_text, g.brush_sel, g.brush_accent,
                      XIE_TEXT_X, XIE_TEXT_Y);
+
+        if (g_debug) app_paint_debug(rt);
 
         HRESULT hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
         if (hr == (HRESULT)D2DERR_RECREATE_TARGET) {
@@ -245,11 +259,21 @@ static void ime_read(HWND hwnd, LPARAM flags)
 
 /* Anchor both the (hidden) composition window and the candidate window at the
  * caret. Microsoft Pinyin ignores the candidate form when the composition
- * window has never been placed, which leaves the candidate strip floating. */
+ * window has never been placed, which leaves the candidate strip floating.
+ * Guarded: ImmSetCompositionWindow echoes back IMN_SETCOMPOSITIONWINDOW, so
+ * without the flag this recurses until the stack dies. */
+static int g_in_ime_sync;
+
 static void ime_sync(HWND hwnd)
 {
+    if (g_in_ime_sync) return;
+    g_in_ime_sync = 1;
+
     HIMC himc = ImmGetContext(hwnd);
-    if (!himc) return;
+    if (!himc) {
+        g_in_ime_sync = 0;
+        return;
+    }
 
     POINT pt = app_caret_client_pixel();
     ClientToScreen(hwnd, &pt);
@@ -272,10 +296,57 @@ static void ime_sync(HWND hwnd)
     ImmSetCandidateWindow(himc, &cand);
 
     ImmReleaseContext(hwnd, himc);
+    g_ime_syncs++;
+    g_in_ime_sync = 0;
+}
+
+/* F12 overlay: what we hand the IME, versus where the caret really is. */
+static void app_paint_debug(ID2D1RenderTarget *rt)
+{
+    if (!g.fmt_debug || !g.dw_factory) return;
+
+    POINT c = app_caret_client_pixel();
+    POINT s = c;
+    ClientToScreen(g.hwnd, &s);
+
+    wchar_t buf[512];
+    swprintf(buf, 512,
+             L"dpi=%u scale=%.2f  composing=%d comp_len=%u  ime_syncs=%d\n"
+             L"caret px=(%ld,%ld)  screen=(%ld,%ld)  scroll=%.1f\n"
+             L"layout_w=%.1f  text_origin=(%.0f,%.0f)",
+             g.dpi, g.scale, xie_ed_composing(&g.ed), g.ed.comp_len, g_ime_syncs,
+             (long)c.x, (long)c.y, (long)s.x, (long)s.y, g.ed.scroll,
+             g.ed.layout_width, XIE_TEXT_X, XIE_TEXT_Y);
+
+    IDWriteTextLayout *lay = NULL;
+    IDWriteFactory_CreateTextLayout(g.dw_factory, buf, (UINT32)wcslen(buf),
+                                    g.fmt_debug, 880.0f, 160.0f, &lay);
+    if (!lay) return;
+
+    D2D1_RECT_F box;
+    box.left = 8.0f;
+    box.top = 6.0f;
+    box.right = 660.0f;
+    box.bottom = 74.0f;
+    ID2D1RenderTarget_FillRectangle(rt, &box, (ID2D1Brush *)g.brush_sel);
+
+    D2D1_POINT_2F at;
+    at.x = 14.0f;
+    at.y = 10.0f;
+    ID2D1RenderTarget_DrawTextLayout(rt, at, lay, (ID2D1Brush *)g.brush_text,
+                                     D2D1_DRAW_TEXT_OPTIONS_NONE);
+    IDWriteTextLayout_Release(lay);
+
+    /* Red dot at the client pixel handed to the IME. */
+    D2D1_RECT_F dot;
+    dot.left = (float)c.x / g.scale - 4.0f;
+    dot.top = (float)c.y / g.scale - 4.0f;
+    dot.right = (float)c.x / g.scale + 4.0f;
+    dot.bottom = (float)c.y / g.scale + 4.0f;
+    ID2D1RenderTarget_FillRectangle(rt, &dot, (ID2D1Brush *)g.brush_accent);
 }
 
 /* ---------------------------------------------------------------- messages */
-
 static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
@@ -351,6 +422,11 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_KEYDOWN: {
+        if (wp == VK_F12) {
+            g_debug = !g_debug;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
         if (xie_ed_composing(&g.ed)) break;
         int ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -417,8 +493,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_IME_NOTIFY:
-        if (wp == IMN_OPENCANDIDATE || wp == IMN_CHANGECANDIDATE ||
-            wp == IMN_SETCOMPOSITIONWINDOW) {
+        if (wp == IMN_OPENCANDIDATE || wp == IMN_CHANGECANDIDATE) {
             ime_sync(hwnd);
         }
         return 0;
@@ -458,7 +533,7 @@ int xie_smoke(void)
         if (ch <= 0.0f) rc = 4;
 
         xie_ed_set_text(&ed, "", 0);
-        xie_ed_char(&ed, (WCHAR)0x4E2D); /* 中 */
+        xie_ed_char(&ed, (WCHAR)0x4E2D); /* 涓?*/
         size_t len = 0;
         const char *text = xie_ed_text(&ed, &len);
         if (len != 3 || memcmp(text, "\xE4\xB8\xAD", 3) != 0) rc = 5;
