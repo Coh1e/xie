@@ -1,16 +1,15 @@
 # Builds, checks text encoding, formatting and dead API, runs the headless
 # self-check, and guards the keystroke budget.
 #   .\tools\check.ps1         full: build + --smoke + --bench budget
-#   .\tools\check.ps1 -Fast   encoding + build + --smoke only (pre-commit hook)
+#   .\tools\check.ps1 -Fast   encoding/format + build + --smoke only (pre-commit hook)
 #
-# The exe is a GUI-subsystem binary: `Start-Process -Wait` and .NET
-# Process.WaitForExit can hang on it under a confined token, so run it through
-# cmd, which waits for GUI apps reliably.
+# The formatter itself is a CMake target (see CMakeLists.txt); this script only
+# drives the build. The exe is a GUI-subsystem binary: `Start-Process -Wait` and
+# .NET Process.WaitForExit can hang on it under a confined token, so run it
+# through cmd, which waits for GUI apps reliably.
 param([switch]$Fast)
 
 $ErrorActionPreference = 'Stop'
-
-. (Join-Path $PSScriptRoot 'clang-format-tool.ps1')
 
 $root = Split-Path -Parent $PSScriptRoot
 
@@ -83,44 +82,6 @@ function Test-Utf8 {
     }
 }
 
-# Formatting is part of the gate: clang-format catches the edit-tool slips that
-# compile fine (a brace merged onto a signature line, two statements joined)
-# and keeps later diffs free of style noise. Enforced when the tool is present;
-# the pre-commit hook is where that matters. A different clang-format version
-# can disagree about unchanged files, so point $env:CLANG_FORMAT at a pinned
-# copy when the VS Code C/C++ extension updates.
-function Test-Format {
-    param([string]$Root)
-
-    # CI runners ship an unversioned clang-format, and a different major version
-    # disagrees about unchanged files; that would be a false failure. The
-    # pre-commit gate (this same check, run on the developer's machine) is the
-    # enforcement point.
-    if ($env:GITHUB_ACTIONS) {
-        Write-Host 'skip: format check (CI clang-format is not version-pinned)'
-        return
-    }
-
-    $exe = Get-ClangFormat
-    if (-not $exe) {
-        Write-Host 'skip: clang-format not found (format check)'
-        return
-    }
-
-    # Native stderr must not abort the scan; the XML replacements are the result.
-    $ErrorActionPreference = 'Continue'
-    $bad = @()
-    foreach ($rel in @(git -C $Root ls-files -- '*.c' '*.h')) {
-        $xml = & $exe --style=file --output-replacements-xml (Join-Path $Root $rel) 2>$null
-        if (($xml -join "`n") -match '<replacement ') { $bad += $rel }
-    }
-
-    if ($bad.Count -gt 0) {
-        foreach ($rel in $bad) { Write-Host "needs formatting: $rel" }
-        throw ("{0} C file(s) are not clang-format clean; run tools/format.ps1" -f $bad.Count)
-    }
-}
-
 # A public function that nothing in src calls is a function that was built but
 # never wired up — exactly the miss that made ticket #3 look done. Declarations
 # may opt out with a "test seam" comment.
@@ -180,13 +141,24 @@ function Test-DeadApi {
 Push-Location $root
 try {
     Test-Utf8 -Root $root
-    Test-Format -Root $root
 
     $build = 'build-check'
 
-    if (-not (Test-Path (Join-Path $build 'CMakeCache.txt'))) {
-        cmake -S . -B $build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'configure failed' }
+    # Configure every run: it is cheap, and it is what registers the tooling
+    # targets (format-check) for a build directory created before they existed.
+    cmake -S . -B $build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'configure failed' }
+
+    # The formatter is a CMake target. CI skips it: the runner's clang-format
+    # version is not pinned to the developer's, and two versions disagree about
+    # unchanged files. The pre-commit gate is the enforcement point. Run it
+    # through cmd so clang-format's diagnostics reach the console instead of
+    # becoming a PowerShell NativeCommandError.
+    if (-not $env:GITHUB_ACTIONS) {
+        & cmd.exe /c "cmake --build $build --target format-check"
+        if ($LASTEXITCODE -ne 0) {
+            throw 'format check failed; run: cmake --build build --target format'
+        }
     }
 
     cmake --build $build | Out-Null

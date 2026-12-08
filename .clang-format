@@ -4,7 +4,7 @@
 # every tracked .c/.h; see tools/check.ps1.
 #
 # Formatted with clang-format 23.1.1. A different major version can disagree
-# about unchanged files; tools/clang-format-tool.ps1 accepts $env:CLANG_FORMAT
+# about unchanged files; CMakeLists.txt accepts $ENV{CLANG_FORMAT} (or -DCLANG_FORMAT=)
 # so a machine can pin the same one.
 BasedOnStyle: LLVM
 Language: Cpp

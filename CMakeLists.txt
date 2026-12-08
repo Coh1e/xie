@@ -8,13 +8,17 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "build type" FORCE)
 endif()
 
-add_executable(xie WIN32
-  src/app/main.c
+set(XIE_CORE_SOURCES
   src/core/blocks.c
   src/core/buffer.c
   src/core/fileio.c
   src/core/document.c
   src/core/undo.c
+)
+
+add_executable(xie WIN32
+  src/app/main.c
+  ${XIE_CORE_SOURCES}
   src/ui/editor.c
   src/ui/sysfile.c
   src/ui/window.c
@@ -29,11 +33,62 @@ target_link_options(xie PRIVATE -municode)
 
 add_executable(test_core
   test/test_core.c
-  src/core/blocks.c
-  src/core/buffer.c
-  src/core/fileio.c
-  src/core/document.c
-  src/core/undo.c
+  ${XIE_CORE_SOURCES}
 )
 target_include_directories(test_core PRIVATE src)
 target_compile_options(test_core PRIVATE -Wall -Wextra)
+
+# Tooling targets. New tooling lives here, not in more scripts: the command is
+# `cmake --build build --target <name>`. check.ps1 / commit.ps1 are the
+# pre-existing orchestration and call these targets.
+#
+#   format        rewrite every .c/.h with .clang-format
+#   format-check  fail when a file is not formatter-clean (pre-commit gate)
+#
+# clang-format resolution: $ENV{CLANG_FORMAT}, PATH, the copy bundled with
+# VS Code's C/C++ extension, then an LLVM install. The version matters: two
+# major versions can disagree about unchanged files, so the CI runner (whose
+# version is not pinned) skips this target and the pre-commit gate enforces it.
+file(GLOB_RECURSE XIE_FORMAT_SOURCES CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/test/*.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/_probe/*.c"
+)
+
+if(DEFINED ENV{CLANG_FORMAT} AND EXISTS "$ENV{CLANG_FORMAT}")
+  set(CLANG_FORMAT "$ENV{CLANG_FORMAT}")
+else()
+  find_program(CLANG_FORMAT NAMES clang-format clang-format.exe)
+  if(NOT CLANG_FORMAT)
+    file(GLOB _xie_bundled_clang_format
+      "$ENV{USERPROFILE}/.vscode/extensions/ms-vscode.cpptools-*/LLVM/bin/clang-format.exe")
+    if(_xie_bundled_clang_format)
+      list(GET _xie_bundled_clang_format 0 CLANG_FORMAT)
+    endif()
+  endif()
+  if(NOT CLANG_FORMAT)
+    find_program(CLANG_FORMAT NAMES clang-format clang-format.exe
+      PATHS "C:/Program Files/LLVM/bin" "C:/Program Files (x86)/LLVM/bin")
+  endif()
+endif()
+
+if(CLANG_FORMAT)
+  add_custom_target(format
+    COMMAND "${CLANG_FORMAT}" -i --style=file ${XIE_FORMAT_SOURCES}
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    COMMENT "clang-format: rewrite sources"
+    VERBATIM)
+  add_custom_target(format-check
+    COMMAND "${CLANG_FORMAT}" --dry-run --Werror --style=file ${XIE_FORMAT_SOURCES}
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    COMMENT "clang-format: check sources"
+    VERBATIM)
+else()
+  add_custom_target(format
+    COMMAND ${CMAKE_COMMAND} -E echo "skip: clang-format not found (format)"
+    VERBATIM)
+  add_custom_target(format-check
+    COMMAND ${CMAKE_COMMAND} -E echo "skip: clang-format not found (format-check)"
+    VERBATIM)
+endif()
