@@ -98,18 +98,18 @@ int xie_ed_last_sel_rects(void);
 
 /* Test/diagnostic accessors: line table geometry and a headless count of the
  * selection rects the current viewport would draw. */
-size_t xie_ed_line_count(const xie_editor *e);
-void xie_ed_line_span(const xie_editor *e, size_t index, size_t *start, size_t *len);
-int xie_ed_sel_rects_for_view(xie_editor *e);
+size_t xie_ed_line_count(const xie_editor *e);                /* test seam */
+void xie_ed_line_span(const xie_editor *e, size_t index, size_t *start, size_t *len); /* test seam */
+int xie_ed_sel_rects_for_view(xie_editor *e);              /* test seam */
 
 /* Block table access (built lazily; safe to call at any time). */
 size_t xie_ed_block_count(xie_editor *e);
-const xie_block *xie_ed_block_at(xie_editor *e, size_t index);
+const xie_block *xie_ed_block_at(xie_editor *e, size_t index);  /* test seam */
 
 /* Number of line layouts built since the last reset; used to prove that an
  * edit only re-lays out the block it touched. */
-size_t xie_ed_lines_rebuilt(const xie_editor *e);
-void xie_ed_reset_lines_rebuilt(xie_editor *e);
+size_t xie_ed_lines_rebuilt(const xie_editor *e);          /* test seam */
+void xie_ed_reset_lines_rebuilt(xie_editor *e);            /* test seam */
 
 /* Headless invariants check; returns 0 on success. Used by --smoke. */
 int xie_ed_selftest(void);

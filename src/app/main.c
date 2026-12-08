@@ -33,13 +33,59 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     if (cmdline && wcsstr(cmdline, L"--shot") != NULL) {
         PWSTR p = wcsstr(cmdline, L"--shot") + 6;
         while (*p == L' ' || *p == L'\t') p++;
+
+        WCHAR wpath[512];
+        UINT32 k = 0;
+        while (p[k] && p[k] != L' ' && p[k] != L'\t' && k + 1 < 512) {
+            wpath[k] = p[k];
+            k++;
+        }
+        wpath[k] = 0;
+        if (k == 0) wcscpy(wpath, L"shot.png");
+
         char path[512];
-        if (*p == 0) {
-            lstrcpyA(path, "shot.png");
-        } else if (WideCharToMultiByte(CP_UTF8, 0, p, -1, path, sizeof(path), NULL, NULL) <= 0) {
+        if (WideCharToMultiByte(CP_UTF8, 0, wpath, -1, path, sizeof(path), NULL, NULL) <= 0) {
             lstrcpyA(path, "shot.png");
         }
-        return xie_shot(path);
+
+        /* Optional state: --type <utf8> --select <a>,<b> --scroll <dips> */
+        static char typed[256];
+        static xie_shot_ops ops;
+        ops.sel_a = -1;
+        ops.sel_b = -1;
+        ops.scroll = -1.0f;
+        ops.type = NULL;
+
+        while (*p) {
+            while (*p == L' ' || *p == L'\t') p++;
+            if (!*p) break;
+
+            if (wcsncmp(p, L"--type", 6) == 0) {
+                p += 6;
+                while (*p == L' ' || *p == L'\t') p++;
+                UINT32 t = 0;
+                while (*p && *p != L' ' && *p != L'\t' && t + 1 < sizeof(typed)) {
+                    typed[t++] = (char)*p++;
+                }
+                typed[t] = 0;
+                ops.type = typed;
+            } else if (wcsncmp(p, L"--select", 8) == 0) {
+                long a = -1, b = -1;
+                if (swscanf(p + 8, L" %ld,%ld", &a, &b) == 2) {
+                    ops.sel_a = a;
+                    ops.sel_b = b;
+                }
+                while (*p && *p != L' ') p++;
+            } else if (wcsncmp(p, L"--scroll", 8) == 0) {
+                float s = -1.0f;
+                if (swscanf(p + 8, L" %f", &s) == 1) ops.scroll = s;
+                while (*p && *p != L' ') p++;
+            } else {
+                while (*p && *p != L' ') p++;
+            }
+        }
+
+        return xie_shot(path, &ops);
     }
 
     enable_per_monitor_v2();

@@ -755,7 +755,7 @@ static int wic_save_png(IWICBitmap *bmp, const char *path)
     return rc;
 }
 
-int xie_shot(const char *path)
+int xie_shot(const char *path, const xie_shot_ops *ops)
 {
     HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) return 2;
@@ -803,6 +803,21 @@ int xie_shot(const char *path)
             ed.caret = 40;
             if (ed.caret > ed.buf.len) ed.caret = ed.buf.len;
             ed.caret_on = 1;
+
+            if (ops) {
+                if (ops->sel_a >= 0) ed.anchor = (size_t)ops->sel_a;
+                if (ops->sel_b >= 0) ed.caret = (size_t)ops->sel_b;
+                if (ed.anchor > ed.buf.len) ed.anchor = ed.buf.len;
+                if (ed.caret > ed.buf.len) ed.caret = ed.buf.len;
+                if (ops->scroll >= 0.0f) ed.scroll = ops->scroll;
+                if (ops->type && ops->type[0]) {
+                    WCHAR wide[256];
+                    int n = MultiByteToWideChar(CP_UTF8, 0, ops->type, -1, wide, 256);
+                    if (n > 1) {
+                        for (int k = 0; k < n - 1; k++) xie_ed_char(&ed, wide[k]);
+                    }
+                }
+            }
 
             ID2D1RenderTarget_BeginDraw(rt);
             D2D1_COLOR_F bg = {0.98f, 0.98f, 0.97f, 1.0f};

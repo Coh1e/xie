@@ -21,9 +21,10 @@ build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
 
 ## 验证入口
 
-- `tools/check.ps1` —— 构建 + 自检；不带参数还会跑性能预算（`-Fast` 跳过 bench）
+- `tools/check.ps1` —— 构建 + 自检 + 死 API 检查；不带参数还会跑性能预算（`-Fast` 跳过 bench）
 - `--smoke` 无窗口自检；`--bench` 把分段耗时写到 `bench.txt`
-- `--shot out.png` —— 把一帧渲染成 PNG。**看界面用这个，不要让人去截图**
+- `--shot out.png [--type <文本>] [--select <a>,<b>] [--scroll <dips>]` —— 把一帧渲染成 PNG。
+  **看界面用这个，不要让人去截图**；带上状态参数就能核对选区、滚动、输入后的画面
 - `F12` 打开调试覆盖层（dpi、光标坐标、选区矩形数、IME 锚点偏移）
 
 ## 硬约束

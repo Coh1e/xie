@@ -22,6 +22,75 @@ function Invoke-Xie {
     return $LASTEXITCODE
 }
 
+# Remove a function's body so "used only by the self-check harness" counts as
+# unused. Brace matching is enough for this codebase's formatting.
+function Remove-Body {
+    param([string]$Text, [string]$Name)
+    # Only a definition at column 0 counts: a call site must not match, or this
+    # would delete the caller's tail instead of the harness body.
+    $m = [regex]::Match($Text, "(?m)^(?:int|void)\s+$([regex]::Escape($Name))\s*\(")
+    if (-not $m.Success) { return $Text }
+
+    $idx = $m.Index
+    $start = $Text.IndexOf('{', $idx)
+    if ($start -lt 0) { return $Text }
+    $depth = 0
+    for ($i = $start; $i -lt $Text.Length; $i++) {
+        if ($Text[$i] -eq '{') { $depth++ }
+        elseif ($Text[$i] -eq '}') {
+            $depth--
+            if ($depth -eq 0) { return $Text.Remove($idx, $i - $idx + 1) }
+        }
+    }
+    return $Text
+}
+
+# A public function that nothing in src calls is a function that was built but
+# never wired up — exactly the miss that made ticket #3 look done. Declarations
+# may opt out with a "test seam" comment.
+function Test-DeadApi {
+    param([string]$Root)
+
+    $declared = @{}
+    Get-ChildItem (Join-Path $Root 'src') -Recurse -Filter *.h | ForEach-Object {
+        $lines = Get-Content $_.FullName
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '\b(xie_[A-Za-z0-9_]+)\s*\(') {
+                $name = $Matches[1]
+                $seam = $lines[$i] -match 'test seam'
+                if (-not $seam -and $i -gt 0 -and $lines[$i - 1] -match 'test seam') { $seam = $true }
+                $declared[$name] = $seam
+            }
+        }
+    }
+
+    $sources = @()
+    Get-ChildItem (Join-Path $Root 'src') -Recurse -Filter *.c | ForEach-Object {
+        $text = Get-Content $_.FullName -Raw
+        foreach ($harness in 'xie_smoke', 'xie_bench', 'xie_shot') {
+            $text = Remove-Body -Text $text -Name $harness
+        }
+        $sources += $text
+    }
+
+    $dead = @()
+    foreach ($name in $declared.Keys) {
+        if ($declared[$name]) { continue }
+        # A definition sits at column 0; a call site is indented.
+        $pattern = "(?m)^\s+.*\b$([regex]::Escape($name))\s*\("
+        $used = $false
+        foreach ($src in $sources) {
+            if ([regex]::IsMatch($src, $pattern)) { $used = $true; break }
+        }
+        if (-not $used) { $dead += $name }
+    }
+
+    if ($dead.Count -gt 0) {
+        foreach ($name in ($dead | Sort-Object)) { Write-Host "dead api: $name is declared but never called from src/" }
+        throw ("{0} declared function(s) have no caller in src/" -f $dead.Count)
+    }
+}
+
 Push-Location $root
 try {
     $build = 'build-check'
@@ -35,6 +104,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 
     $exe = Join-Path $root (Join-Path $build 'xie.exe')
+
+    Test-DeadApi -Root $root
 
     # Core checks: no window, no DWrite — block table invariants and budget.
     & (Join-Path $root (Join-Path $build 'test_core.exe'))
