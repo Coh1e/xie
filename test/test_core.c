@@ -249,7 +249,7 @@ static void test_file_decode(void)
     check_decode_str("a\nb\nc\n", 6, XIE_EOL_LF, "a\nb\nc\n", "lf file is recorded as lf");
 
     /* Mixed styles take the first newline that appears, not the majority, and
-     * the file is unified to that style (GLOSSARY: 琛屽熬椋庢牸). Every CRLF in the
+     * the file is unified to that style (GLOSSARY: 行尾风格). Every CRLF in the
      * file becomes LF, whichever line it is on, so saving writes the whole
      * file in one style. */
     check_decode_str("a\nb\r\nc\r\n", 8, XIE_EOL_LF, "a\nb\nc\n", "mixed, lf first");

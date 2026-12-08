@@ -27,6 +27,9 @@ build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
 - `tools/commit.ps1 -Message "..."` —— 跑 `check.ps1 -Fast`，通过才提交。
   pre-commit 钩子是 `sh` 脚本，沙箱里 `sh` 起不来（`Win32 error 5`），git 会直接拒绝提交；
   用这个脚本走同一条检查，别用 `git -c core.hooksPath=` 绕（那才是真的跳过检查）
+- 变异验证（临时改坏源码再复原）后先强制重编：删对应 `.obj`，或
+  `cmake --build build-check --clean-first`。同一秒内复原的文件 mtime 可能不新于旧目标文件，
+  make 会静默复用改坏的 obj，把"修复无效"演成假象。
 - `--smoke` 无窗口自检；`--bench` 把分段耗时写到 `bench.txt`
 - `--shot out.png [--type <文本>] [--select <a>,<b>] [--scroll <dips>]` —— 把一帧渲染成 PNG。
   **看界面用这个，不要让人去截图**；带上状态参数就能核对选区、滚动、输入后的画面

@@ -1,6 +1,7 @@
-# Builds, runs the headless self-check, and guards the keystroke budget.
+# Builds, checks text encoding and dead API, runs the headless self-check, and
+# guards the keystroke budget.
 #   .\tools\check.ps1         full: build + --smoke + --bench budget
-#   .\tools\check.ps1 -Fast   build + --smoke only (pre-commit hook)
+#   .\tools\check.ps1 -Fast   encoding + build + --smoke only (pre-commit hook)
 #
 # The exe is a GUI-subsystem binary: `Start-Process -Wait` and .NET
 # Process.WaitForExit can hang on it under a confined token, so run it through
@@ -47,6 +48,37 @@ function Remove-Body {
         }
     }
     return $Text
+}
+
+# Every tracked text file must be valid UTF-8. A PowerShell Get-Content /
+# Set-Content round trip on Windows PowerShell 5.1 reads with the ANSI code page,
+# and writing that back truncated a UTF-8 em dash into E2 80 3F and ate the
+# following newline (ticket #2). An editor that substitutes invalid bytes hides
+# the damage, so check the bytes themselves.
+function Test-Utf8 {
+    param([string]$Root)
+
+    $patterns = @('*.c', '*.h', '*.md', '*.ps1', '*.txt', '*.json', '*.yml',
+        '.gitattributes', '.gitignore', '.githooks/*')
+    $paths = @(git -C $Root ls-files -- $patterns)
+    if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
+
+    $strict = New-Object System.Text.UTF8Encoding($false, $true)
+    $bad = @()
+    foreach ($rel in $paths) {
+        $full = Join-Path $Root $rel
+        if (-not (Test-Path -LiteralPath $full)) { continue }
+        try {
+            $null = $strict.GetString([System.IO.File]::ReadAllBytes($full))
+        } catch {
+            $bad += $rel
+        }
+    }
+
+    if ($bad.Count -gt 0) {
+        foreach ($rel in $bad) { Write-Host "not utf-8: $rel" }
+        throw ("{0} text file(s) are not valid UTF-8: a Set-Content round trip writes ANSI" -f $bad.Count)
+    }
 }
 
 # A public function that nothing in src calls is a function that was built but
@@ -107,6 +139,8 @@ function Test-DeadApi {
 
 Push-Location $root
 try {
+    Test-Utf8 -Root $root
+
     $build = 'build-check'
 
     if (-not (Test-Path (Join-Path $build 'CMakeCache.txt'))) {
