@@ -11,6 +11,7 @@
 | 选中后输入/Backspace/Delete 替换或删除选区 | `--smoke`：`xie_smoke_editor` |
 | IME 组合、上屏替换选区、Esc 取消、组合中选区保持可见 | `--smoke`：`xie_smoke_ime_selection` |
 | 剪贴板 C/X/V（中文 + emoji，粘贴替换选区） | `--smoke`：`xie_smoke_clipboard`（剪贴板含非文本格式时跳过） |
+| 键盘绑定 Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z（窗口消息路径） | `--smoke`：`xie_smoke_window_keys` |
 | 撤销/重做、保存点、光标边界 | `--smoke`：`xie_smoke_undo` / `xie_smoke_save_point` |
 | 组合串内联、下划线、组合中的选区几何 | `--shot --compose` 出 PNG，agent 看（见 IME 一节） |
 | 打开/保存编解码、行尾风格、冲突判定 | `test_core` 与 `--smoke` 的真盘往返 |

@@ -5,7 +5,8 @@
 
 int xie_window_run(HINSTANCE inst, int show);
 
-/* Headless check: creates D2D/DWrite devices and lays out a block, no window.
+/* Headless check: creates D2D/DWrite devices and lays out a block, no visible
+ * window (the key-binding check creates one hidden window and destroys it).
  * Returns 0 on success. Used by build smoke tests and CI-less verification. */
 int xie_smoke(void);
 

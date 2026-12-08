@@ -940,6 +940,21 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+/* Window class registration, shared by the real run and the smoke harness. */
+static int app_register_class(HINSTANCE inst)
+{
+    WNDCLASSEXW wc;
+    ZeroMemory(&wc, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = app_proc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32513));
+    wc.hbrBackground = NULL;
+    wc.lpszClassName = XIE_CLASS_NAME;
+    return RegisterClassExW(&wc) != 0;
+}
+
 /* ---------------------------------------------------------------- smoke */
 
 /* Write `bytes` to `path` with a plain CreateFile, so the test can set up a
@@ -1469,6 +1484,72 @@ static int xie_smoke_clipboard(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     return rc;
 }
 
+/* The window's key handling, not just the editor's: WM_CREATE builds the real
+ * devices and editor, then WM_CHAR and WM_KEYDOWN are sent the way the message
+ * loop would. This is the only place the modifier decoding and the app_sync
+ * wiring are exercised (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z; Ctrl+Shift+Y is not a
+ * binding). It owns the device lifetime: WM_DESTROY releases them. */
+static int xie_smoke_window_keys(void)
+{
+    int rc = 0;
+    HINSTANCE inst = GetModuleHandleW(NULL);
+
+    if (!app_register_class(inst) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return 1;
+
+    HWND hwnd = CreateWindowExW(0, XIE_CLASS_NAME, L"xie-smoke", WS_POPUP, 0, 0, 900, 620, NULL,
+                                NULL, inst, NULL);
+    if (!hwnd) return 2;
+
+    xie_ed_viewport(&g.ed, 800.0f, 600.0f);
+    xie_ed_set_text(&g.ed, "", 0);
+
+    /* WM_CHAR is how typing arrives; control codes are filtered there. */
+    SendMessageW(hwnd, WM_CHAR, 'a', 1);
+    SendMessageW(hwnd, WM_CHAR, 'b', 1);
+    SendMessageW(hwnd, WM_CHAR, 'c', 1);
+    if (!ed_is(&g.ed, "abc")) rc = 3;
+    SendMessageW(hwnd, WM_CHAR, 0x01, 1); /* Ctrl+A control code, not text */
+    if (!ed_is(&g.ed, "abc")) rc = 4;
+
+    /* The WndProc reads the modifiers with GetKeyState; SetKeyboardState sets
+     * this thread's state, and SendMessage runs the procedure synchronously. */
+    BYTE keys[256];
+    memset(keys, 0, sizeof(keys));
+    keys[VK_CONTROL] = 0x80;
+    SetKeyboardState(keys);
+
+    SendMessageW(hwnd, WM_KEYDOWN, 'Z', 0);
+    if (!ed_is(&g.ed, "")) rc = 5;
+
+    SendMessageW(hwnd, WM_KEYDOWN, 'Y', 0);
+    if (!ed_is(&g.ed, "abc")) rc = 6;
+
+    SendMessageW(hwnd, WM_KEYDOWN, 'Z', 0);
+    keys[VK_SHIFT] = 0x80;
+    SetKeyboardState(keys);
+    SendMessageW(hwnd, WM_KEYDOWN, 'Z', 0);
+    if (!ed_is(&g.ed, "abc")) rc = 7;
+
+    /* Ctrl+Shift+Y is not one of the ticket's bindings. */
+    keys[VK_SHIFT] = 0;
+    SetKeyboardState(keys);
+    SendMessageW(hwnd, WM_KEYDOWN, 'Z', 0);
+    if (!ed_is(&g.ed, "")) rc = 8;
+    keys[VK_SHIFT] = 0x80;
+    SetKeyboardState(keys);
+    SendMessageW(hwnd, WM_KEYDOWN, 'Y', 0);
+    if (!ed_is(&g.ed, "")) rc = 9;
+
+    memset(keys, 0, sizeof(keys));
+    SetKeyboardState(keys);
+
+    DestroyWindow(hwnd);
+    g.hwnd = NULL;
+
+    if (rc) printf("window-keys smoke: check %d failed\n", rc);
+    return rc;
+}
+
 /* Editor-level manual-checklist items that do not need a window: click maps to
  * a text position, the movement keys move the caret, Shift extends the
  * selection, a typed character replaces a selection, Backspace/Delete remove
@@ -1554,6 +1635,14 @@ int xie_smoke(void)
     int rc = 2;
     g.dpi = 96;
     g.scale = 1.0f;
+
+    /* The window path owns its own devices: WM_CREATE creates them and
+     * WM_DESTROY releases them, so run it before the normal smoke devices. */
+    if (xie_smoke_window_keys() != 0) {
+        CoUninitialize();
+        return 17;
+    }
+
     if (SUCCEEDED(app_create_devices())) {
         rc = 0;
         xie_editor ed;
@@ -1944,17 +2033,7 @@ int xie_window_run(HINSTANCE inst, int show)
     HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) return 1;
 
-    WNDCLASSEXW wc;
-    ZeroMemory(&wc, sizeof(wc));
-    wc.cbSize = sizeof(wc);
-    wc.style = CS_HREDRAW | CS_VREDRAW;
-    wc.lpfnWndProc = app_proc;
-    wc.hInstance = inst;
-    wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32513));
-    wc.hbrBackground = NULL;
-    wc.lpszClassName = XIE_CLASS_NAME;
-
-    if (!RegisterClassExW(&wc)) return 1;
+    if (!app_register_class(inst)) return 1;
 
     HWND hwnd = CreateWindowExW(0, XIE_CLASS_NAME, L"xie", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
                                 CW_USEDEFAULT, 1100, 760, NULL, NULL, inst, NULL);
