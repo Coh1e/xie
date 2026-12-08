@@ -62,15 +62,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             lstrcpyA(path, "shot.png");
         }
 
-        /* Optional state: --text <utf8> --type <utf8> --compose <utf8>
-         *                 --select <a>,<b> --scroll <dips> */
+        /* Optional state: --file <path> --text <utf8> --type <utf8>
+         *                 --compose <utf8> --select <a>,<b> --scroll <dips>
+         * --file wins over --text: a document wins over literal text. */
         static char text[2048];
         static char typed[512];
         static char compose[256];
+        static char file[512];
         static xie_shot_ops ops;
         ops.sel_a = -1;
         ops.sel_b = -1;
         ops.scroll = -1.0f;
+        ops.file = NULL;
         ops.text = NULL;
         ops.type = NULL;
         ops.compose = NULL;
@@ -79,7 +82,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             while (*p == L' ' || *p == L'\t') p++;
             if (!*p) break;
 
-            if (wcsncmp(p, L"--text", 6) == 0) {
+            if (wcsncmp(p, L"--file", 6) == 0) {
+                p += 6;
+                take_value(&p, file, sizeof(file));
+                ops.file = file;
+            } else if (wcsncmp(p, L"--text", 6) == 0) {
                 p += 6;
                 take_value(&p, text, sizeof(text));
                 ops.text = text;

@@ -9,9 +9,14 @@ Windows 原生 Markdown 编辑器：纯 C11 + Win32 + Direct2D/DirectWrite，自
 ## 构建与验证
 
 要求 `gcc` / `mingw32-make` / `cmake` 在 PATH 上（Scoop 的 `mingw-winlibs` 会把它们加进用户 PATH）。
-`tools/check.ps1` 自己会从注册表重读 PATH（第 16 行），所以**跑它不需要你先刷新**。
-只有直接调 `cmake` / `gcc` 且报 "command not found" 时，才在这次命令前加一次刷新；
-不要每条命令都加。别在 CMake 里写死编译器路径。
+**每个工具调用都是新进程**，直接调 `cmake` / `gcc` 前先刷新 PATH（`tools/check.ps1` 自己会从
+注册表重读，跑它不用刷）：
+
+```powershell
+$env:PATH = [Environment]::GetEnvironmentVariable('Path','User') + ';' + [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + $env:PATH
+```
+
+别在 CMake 里写死编译器路径。
 
 ```powershell
 cmake --preset default
@@ -22,14 +27,22 @@ build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
 **只有一个构建目录 `build`**：`tools/check.ps1` 用同一个 preset 构建它，所以 `build\xie.exe`
 永远是最新通过门禁的二进制；没有第二个 build 目录可以选错。
 
-窗口类行为只能人工验证，清单在 `test/manual-m1.md`。
+默认构建会顺带跑 `utf8-check`：源码被外部工具改坏编码时，下一次 `cmake --build build` 就红，
+不用等门禁。
+
+窗口类行为只能人工验证，清单在 `test/manual.md`。
 
 ## 验证入口
 
-- `tools/check.ps1` —— 构建 + 编码/格式/死 API 检查 + 自检；不带参数还会跑性能预算（`-Fast` 跳过 bench）
-- `tools/commit.ps1 -Message "..."` —— 跑 `check.ps1 -Fast`，通过才提交。
+- `tools/check.ps1` —— 构建 + 编码/格式/死 API 检查 + 自检；不带参数还会跑性能预算（`-Fast` 跳过 bench）。
+  脚本未签名，直接 `.\tools\check.ps1` 会被执行策略拒绝，用：
+  `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\check.ps1 [-Fast]`
+- `tools/commit.ps1 -Message "..."` —— 跑 `check.ps1 -Fast`，通过才提交；同样用
+  `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\commit.ps1 -Message "..."`。
   pre-commit 钩子是 `sh` 脚本，沙箱里 `sh` 起不来（`Win32 error 5`），git 会直接拒绝提交；
   用这个脚本走同一条检查，别用 `git -c core.hooksPath=` 绕（那才是真的跳过检查）
+- 收尾：提交后 `git push`，等 CI（windows-latest，跑完整 `check.ps1`，含 bench）绿再关 issue；
+  CI 红就先修，不关。
 - 变异验证（临时改坏源码再复原）后先强制重编：删对应 `.obj`，或
   `cmake --build build --clean-first`。同一秒内复原的文件 mtime 可能不新于旧目标文件，
   make 会静默复用改坏的 obj，把"修复无效"演成假象。
@@ -39,9 +52,11 @@ build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
   （当前 23.1.1），可用 `$env:CLANG_FORMAT` 指定。改配置或换版本时，先挑两三个代表文件
   `--dry-run` 看清差异，再全量 `format`。
 - `--smoke` 无可见窗口自检（窗口键位用隐藏窗口）；`--bench` 把分段耗时写到 `bench.txt`
-- `--shot out.png [--text <文本>] [--type <文本>] [--compose <文本>] [--select <a>,<b>] [--scroll <dips>]`
-  —— 把一帧渲染成 PNG。**看界面用这个，不要让人去截图**；组合串、选区、滚动都能拍。
+- `--shot out.png [--file <路径>] [--text <文本>] [--type <文本>] [--compose <文本>] [--select <a>,<b>] [--scroll <dips>]`
+  —— 把一帧渲染成 PNG。**看界面用这个，不要让人去截图**；任意文档（`--file`）、组合串、选区、滚动都能拍。
+  默认无选区。验收截图提交到 `docs/shots/`，issue 里引这个路径。
   例：`build\xie.exe --shot build\compose.png --text hello_world --select 6,11 --compose nihao`
+  例：`build\xie.exe --shot docs\shots\issue-6-sample-m2.png --file test\sample-m2.md`
 - `F12` 打开调试覆盖层（dpi、光标坐标、选区矩形数、IME 锚点偏移）
 
 ## 硬约束

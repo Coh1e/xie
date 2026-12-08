@@ -48,9 +48,14 @@ add_test(NAME smoke COMMAND xie --smoke)
 # UTF-8: a text file written back with the ANSI code page is invalid UTF-8, and
 # an editor that replaces bad bytes hides the damage (ticket #2). The walker
 # skips .git and build* directories plus binary file extensions.
+#
+# ALL: a corrupted source file still compiles when the bad bytes are in comments
+# (a shell rewrite can do that), so the default build checks encoding too. It
+# costs a few milliseconds and turns the damage into the next build failing,
+# instead of a much later gate surprise.
 add_executable(check_utf8 EXCLUDE_FROM_ALL tools/check_utf8.c)
 target_compile_options(check_utf8 PRIVATE -Wall -Wextra)
-add_custom_target(utf8-check
+add_custom_target(utf8-check ALL
   COMMAND check_utf8 "${CMAKE_CURRENT_SOURCE_DIR}"
   DEPENDS check_utf8
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"

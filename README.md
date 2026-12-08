@@ -17,10 +17,10 @@ cmake --build build
 
 只有一个构建目录 `build`（`tools/check.ps1` 也用同一个 preset 构建它），跑 `build\xie.exe`。
 
-PATH 是旧的（比如从更新前的终端启动的进程）就先刷新：
+PATH 是旧的（比如从更新前的终端启动的进程）就先刷新；每次新进程都要刷：
 
 ```powershell
-$env:PATH = [Environment]::GetEnvironmentVariable('Path','User') + ';' + [Environment]::GetEnvironmentVariable('Path','Machine')
+$env:PATH = [Environment]::GetEnvironmentVariable('Path','User') + ';' + [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + $env:PATH
 ```
 
 ## 检查
@@ -30,7 +30,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\check.ps1   # 构建 +
 git config core.hooksPath .githooks                                   # 让 pre-commit 跑 -Fast
 ```
 
-`--shot out.png` 会把一帧渲染成 PNG，便于不看屏幕就核对绘制结果。
+`--shot out.png [--file doc.md]` 会把一帧渲染成 PNG，便于不看屏幕就核对绘制结果
+（`--file` 渲染任意文档）。验收截图提交在 [`docs/shots/`](docs/shots/)。
 
 ## 运行
 
@@ -41,18 +42,8 @@ build\xie.exe --smoke    # 无窗口自检：建 D2D/DWrite 设备并排版一�
 
 ## 当前状态
 
-M1 进行中。已完成：设备创建、文本排版、窗口骨架、DPI 感知、按需重绘、光标、点选与拖动选区、
-方向键/Home/End/Ctrl+左右、Backspace/Delete、剪贴板（C/X/V）、中文输入法组合串内联绘制与候选框跟随、滚轮滚动、`F12` 调试覆盖层、`--smoke` 自检。
-打开/保存：`Ctrl+O` 打开、`Ctrl+S` 保存、`Ctrl+Shift+S` 另存为；UTF-8（BOM 读时剥掉）、
-原行尾风格写回、同目录临时文件 + `MoveFileEx` 原子替换、外部改动时弹「覆盖 / 重载 / 取消」、
-标题栏显示文件名并在未保存时带 ` *`（见 [ADR-0008](docs/adr/0008-file-open-save.md)）。
-撤销/重做：`Ctrl+Z` / `Ctrl+Y`（也接受 `Ctrl+Shift+Z`）；反向补丁记录，500ms 内同类输入合并为
-一个动作，换行、失焦、粘贴、输入法上屏和保存强制切分；`Ctrl+S` 成功写入后打保存点，撤销回
-保存点时标题的 ` *` 消失（见 [ADR-0009](docs/adr/0009-undo-redo.md)）。
-
-**中文输入法已在真机验证通过**（候选框定位的坑与解法见 [ADR-0005](docs/adr/0005-ime-candidate-position.md)）。
-
-未做：Markdown 着色、滚动条、关闭窗口时的未保存提醒。手工验收清单见 [test/manual-m1.md](test/manual-m1.md)。
+进度以 [SPEC.md](SPEC.md) 的里程碑和 [GitHub issues](https://github.com/Coh1e/xie/issues) 为准；
+本文件只讲怎么构建、运行、验证。手工验收清单见 [test/manual.md](test/manual.md)。
 
 ## 目录
 

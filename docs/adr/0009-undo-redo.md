@@ -52,4 +52,4 @@
   的磁盘基线和 undo 的保存点，避免 `Ctrl+S` 与另存为只做一半。
 - 无头断言：`test_core` 的 `test_undo_*`（合并、窗口、换行、删除方向、保存点身份、光标、
   10k 次随机编辑的逐字节回归，固定种子可复现）；编辑器接线由 `--smoke` 的
-  `xie_smoke_undo` 覆盖；真实键盘、焦点与输入法交互列在 `test/manual-m1.md`。
+  `xie_smoke_undo` 覆盖；真实键盘、焦点与输入法交互列在 `test/manual.md`。

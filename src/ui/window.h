@@ -16,6 +16,7 @@ int xie_bench(void);
 /* Headless render of one frame to a PNG, so an agent can inspect what the UI
  * actually draws without a desktop. `ops` may be NULL for the default state. */
 typedef struct {
+    const char *file;    /* UTF-8 path of a document to render, NULL = use text/sample */
     const char *text;    /* UTF-8 document text to use instead of the sample, NULL = sample */
     const char *type;    /* UTF-8 text to type at the caret */
     const char *compose; /* UTF-8 composition to leave active at the caret, NULL = none */

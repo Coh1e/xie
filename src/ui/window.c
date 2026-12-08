@@ -1069,6 +1069,20 @@ static int smoke_put(const WCHAR *path, const char *bytes, size_t n)
     return (ok && put == n) ? 0 : -1;
 }
 
+/* Scratch path for the headless checks, in the working directory. The sandbox
+ * labels binaries built in the workspace Low integrity, and a Low process
+ * cannot write %TEMP% (Medium); the working directory is writable, so scratch
+ * files live there. */
+static int app_scratch_path(WCHAR *out, size_t cap, const WCHAR *name)
+{
+    WCHAR dir[MAX_PATH];
+    DWORD n = GetCurrentDirectoryW(MAX_PATH, dir);
+    if (n == 0 || n >= MAX_PATH) return -1;
+    _snwprintf(out, cap, L"%ls\\%ls", dir, name);
+    out[cap - 1] = 0;
+    return 0;
+}
+
 /* Read a whole file with sysfile and compare it byte for byte. */
 static int smoke_expect(const WCHAR *path, const char *want, size_t want_len)
 {
@@ -1089,15 +1103,13 @@ static int smoke_expect(const WCHAR *path, const char *want, size_t want_len)
  * Returns 0 on success, -1 on the first failure (with a console line). */
 static int xie_smoke_file_round_trip(IDWriteFactory *dw, IDWriteTextFormat *fmt)
 {
-    WCHAR dir[MAX_PATH];
     WCHAR path_lf[MAX_PATH];
     WCHAR path_crlf[MAX_PATH];
 
-    DWORD tmp = GetTempPathW(MAX_PATH, dir);
-    if (tmp == 0 || tmp >= MAX_PATH) return 0; /* no temp dir: skip, not fail */
-
-    _snwprintf(path_lf, MAX_PATH, L"%lsxie-smoke-lf.md", dir);
-    _snwprintf(path_crlf, MAX_PATH, L"%lsxie-smoke-crlf.md", dir);
+    if (app_scratch_path(path_lf, MAX_PATH, L"xie-smoke-lf.md") != 0 ||
+        app_scratch_path(path_crlf, MAX_PATH, L"xie-smoke-crlf.md") != 0) {
+        return 0; /* no writable working directory: skip, not fail */
+    }
 
     int rc = -1;
     xie_editor ed;
@@ -2371,6 +2383,28 @@ static int wic_save_png(IWICBitmap *bmp, const char *path)
     return rc;
 }
 
+/* Load a document for --shot --file: the same read+decode path the window
+ * uses, so the shot shows exactly what opening the file shows. Returns 0 on
+ * success. */
+static int app_shot_load(const char *utf8_path, xie_editor *ed)
+{
+    WCHAR path[512];
+    if (MultiByteToWideChar(CP_UTF8, 0, utf8_path, -1, path, 512) <= 1) return -1;
+
+    char *bytes = NULL;
+    size_t len = 0;
+    DWORD err = 0;
+    if (xie_sys_read(path, &bytes, &len, &err) != 0) return -1;
+
+    xie_file_image img;
+    xie_file_image_init(&img);
+    int rc = xie_file_decode(bytes, len, &img);
+    if (rc == 0) xie_ed_set_text(ed, img.text, img.len);
+    xie_file_image_free(&img);
+    free(bytes);
+    return rc == 0 ? 0 : -1;
+}
+
 int xie_shot(const char *path, const xie_shot_ops *ops)
 {
     HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -2392,46 +2426,56 @@ int xie_shot(const char *path, const xie_shot_ops *ops)
 
         xie_editor ed;
         xie_ed_init(&ed, g.dw_factory, g.fmt_body);
-        if (ops && ops->text) {
+
+        /* --file wins over --text: a document wins over literal text. */
+        int loaded = 1;
+        if (ops && ops->file && ops->file[0]) {
+            loaded = app_shot_load(ops->file, &ed) == 0;
+        } else if (ops && ops->text) {
             xie_ed_set_text(&ed, ops->text, strlen(ops->text));
         } else {
             xie_ed_set_text(&ed, kSample, sizeof(kSample) - 1);
         }
-        xie_ed_viewport(&ed, (float)W - XIE_TEXT_X * 2.0f, (float)H - XIE_TEXT_Y * 2.0f);
-        ed.anchor = 0; /* show a selection in the shot */
-        ed.caret = 40;
-        if (ed.caret > ed.buf.len) ed.caret = ed.buf.len;
-        ed.caret_on = 1;
 
-        if (ops) {
-            if (ops->sel_a >= 0) ed.anchor = (size_t)ops->sel_a;
-            if (ops->sel_b >= 0) ed.caret = (size_t)ops->sel_b;
-            if (ed.anchor > ed.buf.len) ed.anchor = ed.buf.len;
-            if (ed.caret > ed.buf.len) ed.caret = ed.buf.len;
-            if (ops->scroll >= 0.0f) ed.scroll = ops->scroll;
-            if (ops->type && ops->type[0]) {
-                WCHAR wide[256];
-                int n = MultiByteToWideChar(CP_UTF8, 0, ops->type, -1, wide, 256);
-                if (n > 1) {
-                    for (int k = 0; k < n - 1; k++) xie_ed_char(&ed, wide[k]);
+        if (!loaded) {
+            fprintf(stderr, "shot: cannot read %s\n", ops->file);
+            rc = 2;
+        } else {
+            xie_ed_viewport(&ed, (float)W - XIE_TEXT_X * 2.0f, (float)H - XIE_TEXT_Y * 2.0f);
+            ed.anchor = 0; /* no selection unless --select asks for one */
+            ed.caret = 0;
+            ed.caret_on = 1;
+
+            if (ops) {
+                if (ops->sel_a >= 0) ed.anchor = (size_t)ops->sel_a;
+                if (ops->sel_b >= 0) ed.caret = (size_t)ops->sel_b;
+                if (ed.anchor > ed.buf.len) ed.anchor = ed.buf.len;
+                if (ed.caret > ed.buf.len) ed.caret = ed.buf.len;
+                if (ops->scroll >= 0.0f) ed.scroll = ops->scroll;
+                if (ops->type && ops->type[0]) {
+                    WCHAR wide[256];
+                    int n = MultiByteToWideChar(CP_UTF8, 0, ops->type, -1, wide, 256);
+                    if (n > 1) {
+                        for (int k = 0; k < n - 1; k++) xie_ed_char(&ed, wide[k]);
+                    }
+                }
+                if (ops->compose && ops->compose[0]) {
+                    WCHAR wide[256];
+                    int n = MultiByteToWideChar(CP_UTF8, 0, ops->compose, -1, wide, 256);
+                    if (n > 1) {
+                        xie_ed_ime_start(&ed);
+                        xie_ed_ime_compose(&ed, wide, (UINT32)(n - 1));
+                    }
                 }
             }
-            if (ops->compose && ops->compose[0]) {
-                WCHAR wide[256];
-                int n = MultiByteToWideChar(CP_UTF8, 0, ops->compose, -1, wide, 256);
-                if (n > 1) {
-                    xie_ed_ime_start(&ed);
-                    xie_ed_ime_compose(&ed, wide, (UINT32)(n - 1));
-                }
-            }
+
+            ID2D1RenderTarget_BeginDraw(off.rt);
+            ID2D1RenderTarget_Clear(off.rt, &k_bg);
+            xie_ed_paint(&ed, off.rt, &pal, XIE_TEXT_X, XIE_TEXT_Y);
+            ID2D1RenderTarget_EndDraw(off.rt, NULL, NULL);
+
+            rc = wic_save_png(off.bmp, path);
         }
-
-        ID2D1RenderTarget_BeginDraw(off.rt);
-        ID2D1RenderTarget_Clear(off.rt, &k_bg);
-        xie_ed_paint(&ed, off.rt, &pal, XIE_TEXT_X, XIE_TEXT_Y);
-        ID2D1RenderTarget_EndDraw(off.rt, NULL, NULL);
-
-        rc = wic_save_png(off.bmp, path);
 
         xie_ed_free(&ed);
         app_release_palette(&pal);
@@ -2483,13 +2527,11 @@ static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     FILE *f = fopen("bench.txt", "a");
     if (!f) return;
 
-    WCHAR dir[MAX_PATH];
     WCHAR path[MAX_PATH];
-    if (GetTempPathW(MAX_PATH, dir) == 0 || dir[0] == 0) {
+    if (app_scratch_path(path, MAX_PATH, L"xie-bench-open.md") != 0) {
         fclose(f);
         return;
     }
-    _snwprintf(path, MAX_PATH, L"%lsxie-bench-open.md", dir);
 
     /* 1 MB, one line per 64 bytes, CRLF: a realistic markdown file. */
     static const char unit[] =
