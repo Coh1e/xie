@@ -41,9 +41,9 @@ typedef struct {
     WCHAR *w;      /* UTF-16 mirror, built on demand */
     UINT32 wlen;
     IDWriteTextLayout *lay;
-    int nvis;            /* visual lines once measured; 0 = not measured yet */
-    int nvis_est;        /* estimate used by the visual index until measured */
-    unsigned char style; /* xie_text_style this layout was built with */
+    int nvis;             /* visual lines once measured; 0 = not measured yet */
+    int nvis_est;         /* estimate used by the visual index until measured */
+    xie_text_style style; /* the format this layout was built with */
 } xie_line;
 
 typedef struct {
@@ -168,7 +168,12 @@ const xie_block *xie_ed_block_at(xie_editor *e, size_t index); /* test seam */
 
 /* The text style a line is laid out in, resolved from the block it belongs to.
  * Test seam: paint resolves the same way across the visible range. */
-int xie_ed_line_style(xie_editor *e, size_t index); /* test seam */
+xie_text_style xie_ed_line_style(xie_editor *e, size_t index); /* test seam */
+
+/* Font size DWrite reports for the line's cached layout, 0 when it has none.
+ * Test seam: proves the layout was built with the block's style, not just that
+ * the style field says so. */
+float xie_ed_line_font_size(xie_editor *e, size_t index); /* test seam */
 
 /* Number of line layouts built since the last reset; used to prove that an
  * edit only re-lays out the block it touched. */

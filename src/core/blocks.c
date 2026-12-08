@@ -164,25 +164,13 @@ static int is_quote(const line_view *l)
     return i < l->end && l->s[i] == '>';
 }
 
+/* A list item line: at most three columns of indentation, then a bullet or an
+ * ordered marker, then a space. The renderer colors the marker through the same
+ * rule, so the scanner and the painter cannot disagree about what a list item
+ * is. A tab counts as four columns. */
 static int is_list_item(const line_view *l)
 {
-    if (indent_of(l) > 3) return 0;
-    size_t i = content_start(l);
-    if (i >= l->end) return 0;
-
-    char c = l->s[i];
-    if (c == '-' || c == '*' || c == '+') {
-        return i + 1 < l->end && (l->s[i + 1] == ' ' || l->s[i + 1] == '\t');
-    }
-    if (c >= '0' && c <= '9') {
-        size_t j = i;
-        while (j < l->end && l->s[j] >= '0' && l->s[j] <= '9') j++;
-        if (j < l->end && (l->s[j] == '.' || l->s[j] == ')') && j + 1 < l->end &&
-            (l->s[j + 1] == ' ' || l->s[j + 1] == '\t')) {
-            return 1;
-        }
-    }
-    return 0;
+    return xie_list_marker_len(l->s + l->begin, l->end - l->begin) > 0;
 }
 
 /* A GFM delimiter row: -, :, | and spaces, at least three dashes, and at least
@@ -362,4 +350,17 @@ size_t xie_list_marker_len(const char *text, size_t len)
         return j + 1;
     }
     return 0;
+}
+
+const xie_block *xie_block_at_line(const xie_blocks *b, size_t line)
+{
+    size_t lo = 0, hi = b->count;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (b->items[mid].last_line < line)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < b->count ? &b->items[lo] : NULL;
 }

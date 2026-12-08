@@ -1878,59 +1878,62 @@ static int xie_smoke_text_styles(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     xie_ed_viewport(&ed, 600.0f, 600.0f);
     xie_ed_prepare_view(&ed);
 
-    if (xie_ed_line_style(&ed, 0) != XIE_STYLE_H1) rc = 2;
-    if (xie_ed_line_style(&ed, 1) != XIE_STYLE_H3) rc = 3;
-    if (xie_ed_line_style(&ed, 2) != XIE_STYLE_BODY) rc = 4;
-    if (xie_ed_line_style(&ed, 3) != XIE_STYLE_CODE) rc = 5; /* the fence line */
-    if (xie_ed_line_style(&ed, 4) != XIE_STYLE_CODE) rc = 6;
-    if (xie_ed_line_style(&ed, 6) != XIE_STYLE_BODY) rc = 7; /* quote: bar, not a font */
-    if (xie_ed_line_style(&ed, 7) != XIE_STYLE_BODY) rc = 8; /* list: marker color only */
+    if (rc == 0 && xie_ed_line_style(&ed, 0) != XIE_STYLE_H1) rc = 2;
+    if (rc == 0 && xie_ed_line_style(&ed, 1) != XIE_STYLE_H3) rc = 3;
+    if (rc == 0 && xie_ed_line_style(&ed, 2) != XIE_STYLE_BODY) rc = 4;
+    if (rc == 0 && xie_ed_line_style(&ed, 3) != XIE_STYLE_CODE) rc = 5; /* the fence line */
+    if (rc == 0 && xie_ed_line_style(&ed, 4) != XIE_STYLE_CODE) rc = 6;
+    if (rc == 0 && xie_ed_line_style(&ed, 6) != XIE_STYLE_BODY) rc = 7; /* quote: bar */
+    if (rc == 0 && xie_ed_line_style(&ed, 7) != XIE_STYLE_BODY) rc = 8; /* list: marker */
 
-    /* Same line bytes, different block above: the layout must be rebuilt in the
-     * new style. The 40 digits make the two formats measurably different, so
-     * the caret's x is evidence of the format actually used, not just a flag. */
-    static const char fenced[] = "```\n0123456789012345678901234567890123456789\n```\n";
+    /* Same line bytes, different block above: paint must rebuild the layout in
+     * the new style. The font size is read back from the cached layout, so this
+     * holds the paint path (prepare_view) to the rebuild; the xie_ed_line_style
+     * seam would restyle on its own and hide a paint that does not. */
+    static const char fenced[] = "```\ntext\n```\n";
     xie_ed_set_text(&ed, fenced, sizeof(fenced) - 1);
     xie_ed_viewport(&ed, 600.0f, 600.0f);
     xie_ed_prepare_view(&ed);
-    if (xie_ed_line_style(&ed, 1) != XIE_STYLE_CODE) rc = 9;
+    float code_size = xie_ed_line_font_size(&ed, 1);
+    if (rc == 0 && (code_size <= 0.0f || code_size >= 15.0f)) rc = 9;
 
-    ed.caret = ed.anchor = 44; /* end of the 40-digit line, after the fence */
-    float x_code = 0.0f, y = 0.0f, h = 0.0f;
-    xie_ed_caret_metrics(&ed, &x_code, &y, &h);
-
-    /* Replace the opening fence with "a": line 1 keeps every byte. */
+    /* Replace the opening fence with "a": line 1 keeps every byte, so its
+     * layout is still the code one until the next paint. */
     ed.caret = ed.anchor = 0;
     for (int k = 0; k < 3; k++) xie_ed_key(&ed, VK_RIGHT, 0, 1);
     xie_ed_char(&ed, L'a');
-    if (!ed_is(&ed, "a\n0123456789012345678901234567890123456789\n```\n")) rc = 10;
+    if (rc == 0 && !ed_is(&ed, "a\ntext\n```\n")) rc = 10;
+    float kept = xie_ed_line_font_size(&ed, 1);
+    if (rc == 0 && (kept < code_size - 0.1f || kept > code_size + 0.1f)) rc = 11;
 
     xie_ed_prepare_view(&ed);
-    if (xie_ed_line_style(&ed, 1) != XIE_STYLE_BODY) rc = 11;
-
-    ed.caret = ed.anchor = 42; /* the same 40 digits, two bytes earlier */
-    float x_body = 0.0f;
-    xie_ed_caret_metrics(&ed, &x_body, &y, &h);
-    if (x_body < x_code + 10.0f) {
-        printf("text-styles: code x=%.1f body x=%.1f\n", x_code, x_body);
+    float body_size = xie_ed_line_font_size(&ed, 1);
+    if (rc == 0 && (body_size < 14.9f || body_size > 15.1f)) {
+        printf("text-styles: body size %.2f after the restyle\n", body_size);
         rc = 12;
     }
+    if (rc == 0 && xie_ed_line_style(&ed, 1) != XIE_STYLE_BODY) rc = 13;
 
-    /* Heading sizes are real too: the same ten letters are wider as an H1 than
-     * as the body line above it. */
-    static const char head[] = "abcdefghij\n# abcdefghij\n";
-    xie_ed_set_text(&ed, head, sizeof(head) - 1);
+    /* Every heading level is larger than the body, and the levels descend: H6
+     * must not fall back to the body size (or below it). The sizes come from
+     * the layouts DWrite built, so a bookkeeping-only style table cannot pass. */
+    static const char heads[] = "# a\n## a\n### a\n#### a\n##### a\n###### a\nbody\n";
+    xie_ed_set_text(&ed, heads, sizeof(heads) - 1);
     xie_ed_viewport(&ed, 600.0f, 600.0f);
     xie_ed_prepare_view(&ed);
-    ed.caret = ed.anchor = 10;
-    float x_body10 = 0.0f;
-    xie_ed_caret_metrics(&ed, &x_body10, &y, &h);
-    ed.caret = ed.anchor = 23; /* "# abcdefghij" is 12 characters from byte 11 */
-    float x_head = 0.0f;
-    xie_ed_caret_metrics(&ed, &x_head, &y, &h);
-    if (x_head < x_body10 + 5.0f) {
-        printf("text-styles: body10 x=%.1f head x=%.1f\n", x_body10, x_head);
-        rc = 13;
+    float plain_size = xie_ed_line_font_size(&ed, 6);
+    if (rc == 0 && (plain_size < 14.9f || plain_size > 15.1f)) rc = 14;
+    float prev_size = 1e9f;
+    for (int k = 0; rc == 0 && k < 6; k++) {
+        float size = xie_ed_line_font_size(&ed, (size_t)k);
+        if (size <= plain_size + 0.1f) {
+            printf("text-styles: heading %d size %.2f, body %.2f\n", k + 1, size, plain_size);
+            rc = 15;
+        } else if (size >= prev_size) {
+            printf("text-styles: heading %d size %.2f not below %.2f\n", k + 1, size, prev_size);
+            rc = 16;
+        }
+        prev_size = size;
     }
 
     /* Opening one screenful of a code-heavy document must not lay out all of
@@ -1938,9 +1941,9 @@ static int xie_smoke_text_styles(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     const size_t n_code = 200;
     size_t cap = 4 + n_code * 7 + 4 + 1;
     char *many = (char *)malloc(cap);
-    if (!many) {
-        rc = 15;
-    } else {
+    if (rc == 0 && !many) {
+        rc = 17;
+    } else if (rc == 0) {
         size_t n = 0;
         memcpy(many + n, "```\n", 4);
         n += 4;
@@ -1959,10 +1962,10 @@ static int xie_smoke_text_styles(IDWriteFactory *dw, IDWriteTextFormat *fmt)
          * whole-document pass would be 202. */
         if (xie_ed_lines_rebuilt(&ed) > 20) {
             printf("text-styles: prepare built %zu layouts\n", xie_ed_lines_rebuilt(&ed));
-            rc = 14;
+            rc = 18;
         }
-        free(many);
     }
+    free(many);
 
     xie_ed_free(&ed);
     if (rc) printf("text-styles smoke: check %d failed\n", rc);
@@ -1994,7 +1997,10 @@ static int xie_smoke_style_pixels(IDWriteFactory *dw, IDWriteTextFormat *fmt)
                               "- item\n";
 
     offscreen off;
-    if (app_offscreen_new(W, H, &off) != 0) return 2;
+    if (app_offscreen_new(W, H, &off) != 0) {
+        app_offscreen_free(&off); /* a partial target: the bitmap may exist */
+        return 2;
+    }
 
     xie_palette pal;
     app_make_palette(off.rt, &pal);

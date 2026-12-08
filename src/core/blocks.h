@@ -49,4 +49,8 @@ int xie_blocks_build(xie_blocks *b, const char *text, size_t len);
  * table groups the lines; the renderer colors each line's own marker. */
 size_t xie_list_marker_len(const char *text, size_t len);
 
+/* The block that owns a line, or NULL when the table is empty or the line is
+ * past its end. Blocks tile the lines in order, so this is a binary search. */
+const xie_block *xie_block_at_line(const xie_blocks *b, size_t line);
+
 #endif /* XIE_CORE_BLOCKS_H */

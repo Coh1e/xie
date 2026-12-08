@@ -227,15 +227,16 @@ static const WCHAR *line_text(xie_editor *e, size_t i, UINT32 *out_len)
 
 /* Font size of a text style, in DIPs. Every conservative width bound is a
  * multiple of it, so a heading wraps where a heading would, not where a body
- * line would. */
-static float ed_style_em(const xie_editor *e, int style)
+ * line would. The fallback covers a factory with no formats (tests): the body
+ * size is 15 of the 24 DIP line box. */
+static float ed_style_em(const xie_editor *e, xie_text_style style)
 {
     if (style < 0 || style >= XIE_STYLE_COUNT) style = XIE_STYLE_BODY;
     float em = e->style_em[style];
     return em > 0.0f ? em : e->line_h * 0.625f;
 }
 
-static IDWriteTextFormat *ed_style_format(const xie_editor *e, int style)
+static IDWriteTextFormat *ed_style_format(const xie_editor *e, xie_text_style style)
 {
     if (style < 0 || style >= XIE_STYLE_COUNT || !e->fmt_style[style]) {
         style = XIE_STYLE_BODY;
@@ -245,7 +246,7 @@ static IDWriteTextFormat *ed_style_format(const xie_editor *e, int style)
 
 /* Maximum advance per UTF-16 unit assumed without measuring. 1.25 em is a
  * conservative bound for the style's font; a line under it cannot wrap. */
-static float ed_max_advance(const xie_editor *e, int style)
+static float ed_max_advance(const xie_editor *e, xie_text_style style)
 {
     return ed_style_em(e, style) * 1.25f;
 }
@@ -262,10 +263,10 @@ static int ed_fits_one_line(const xie_editor *e, const xie_line *l)
 
 /* Estimate for the visual index before a long line is measured. It only drives
  * scroll height, never hit testing, so a rough class width is enough. The
- * widths are body-font constants, scaled by the style's size. */
+ * widths are body-size constants, scaled by the style's size. */
 static int ed_estimate_wraps(const xie_editor *e, const xie_line *l)
 {
-    float k = ed_style_em(e, l->style) / 15.0f;
+    float k = ed_style_em(e, l->style) / ed_style_em(e, XIE_STYLE_BODY);
     float width = 0.0f;
     const unsigned char *p = (const unsigned char *)e->buf.data + l->start;
     for (size_t i = 0; i < l->len;) {
@@ -341,28 +342,15 @@ static void ed_vis_forget(xie_editor *e, size_t i)
     if (e->vis_tree && !e->vis_stale) ed_vis_add(e, i, now - old);
 }
 
-/* The block that owns a line. Blocks tile the lines in order, so a binary
- * search over their line ranges finds it. */
-static const xie_block *ed_block_of_line(const xie_editor *e, size_t line)
-{
-    size_t lo = 0, hi = e->blocks.count;
-    while (lo < hi) {
-        size_t mid = (lo + hi) / 2;
-        if (e->blocks.items[mid].last_line < line)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-    return lo < e->blocks.count ? &e->blocks.items[lo] : NULL;
-}
-
-static int ed_style_of_block(const xie_block *b)
+/* The block that owns a line. Blocks tile the lines in order, so the core
+ * table answers it (xie_block_at_line). */
+static xie_text_style ed_style_of_block(const xie_block *b)
 {
     if (!b) return XIE_STYLE_BODY;
     if (b->kind == XIE_BLOCK_CODE) return XIE_STYLE_CODE;
     if (b->kind == XIE_BLOCK_HEADING) {
         int level = b->level < 1 ? 1 : b->level > 6 ? 6 : b->level;
-        return XIE_STYLE_H1 + level - 1;
+        return (xie_text_style)(XIE_STYLE_H1 + level - 1);
     }
     return XIE_STYLE_BODY;
 }
@@ -377,10 +365,10 @@ static int ed_restyle_line(xie_editor *e, size_t i)
 {
     if (i >= e->nlines) return 0;
     xie_line *l = &e->lines[i];
-    int want = ed_style_of_block(ed_block_of_line(e, i));
-    if ((int)l->style == want) return 0;
+    xie_text_style want = ed_style_of_block(xie_block_at_line(&e->blocks, i));
+    if (l->style == want) return 0;
 
-    l->style = (unsigned char)want;
+    l->style = want;
     if (l->lay) {
         IDWriteTextLayout_Release(l->lay);
         l->lay = NULL;
@@ -465,6 +453,13 @@ size_t xie_ed_visual_line_of(xie_editor *e, int vline)
 static float ed_line_top(xie_editor *e, size_t li)
 {
     return (float)xie_ed_visual_before(e, li) * e->line_h;
+}
+
+/* Top of a logical line in client DIPs: content offset plus the origin, minus
+ * the scroll. Decorations and glyphs share it so they cannot drift apart. */
+static float ed_line_screen_top(xie_editor *e, size_t li, float oy)
+{
+    return oy - e->scroll + ed_line_top(e, li);
 }
 
 static IDWriteTextLayout *line_layout(xie_editor *e, size_t i)
@@ -589,14 +584,15 @@ static IDWriteTextFormat *ed_make_style_format(IDWriteFactory *dw, IDWriteTextFo
 
 /* Build the per-style formats once. Sizes are scales of the body size and stay
  * under 20 DIPs, where the tallest ascender still fits the uniform 24 DIP line
- * box; a format that cannot be created falls back to the body family, never to
- * no layout. */
+ * box. Every heading level is larger than the body, so "headings have a size"
+ * holds for h5 and h6 too; a format that cannot be created falls back to the
+ * body family, never to no layout. */
 static void ed_build_styles(xie_editor *e)
 {
     static const float k_scale[XIE_STYLE_COUNT] = {
-        [XIE_STYLE_BODY] = 1.00f, [XIE_STYLE_H1] = 1.33f,   [XIE_STYLE_H2] = 1.20f,
-        [XIE_STYLE_H3] = 1.13f,   [XIE_STYLE_H4] = 1.07f,   [XIE_STYLE_H5] = 1.00f,
-        [XIE_STYLE_H6] = 0.93f,   [XIE_STYLE_CODE] = 0.90f,
+        [XIE_STYLE_BODY] = 1.00f, [XIE_STYLE_H1] = 1.33f,   [XIE_STYLE_H2] = 1.27f,
+        [XIE_STYLE_H3] = 1.20f,   [XIE_STYLE_H4] = 1.13f,   [XIE_STYLE_H5] = 1.07f,
+        [XIE_STYLE_H6] = 1.03f,   [XIE_STYLE_CODE] = 0.90f,
     };
     if (!e->dw || !e->fmt) return;
 
@@ -1312,16 +1308,24 @@ const xie_block *xie_ed_block_at(xie_editor *e, size_t index)
     return &e->blocks.items[index];
 }
 
-int xie_ed_line_style(xie_editor *e, size_t index)
+xie_text_style xie_ed_line_style(xie_editor *e, size_t index)
 {
     if (index >= e->nlines) return XIE_STYLE_BODY;
 
     /* A stale table cannot say which block the line is in. This accessor is the
-     * same resolution paint uses, so it rebuilds the table (tests and fonts,
-     * never the keystroke path). */
+     * same resolution paint uses, so it rebuilds the table (test seam only;
+     * the keystroke path never gets here). */
     (void)xie_ed_block_count(e);
     ed_restyle_line(e, index);
     return e->lines[index].style;
+}
+
+float xie_ed_line_font_size(xie_editor *e, size_t index)
+{
+    if (index >= e->nlines || !e->lines[index].lay) return 0.0f;
+    float size = 0.0f;
+    if (FAILED(IDWriteTextLayout_GetFontSize(e->lines[index].lay, 0, &size, NULL))) return 0.0f;
+    return size;
 }
 
 size_t xie_ed_lines_rebuilt(const xie_editor *e)
@@ -1517,6 +1521,12 @@ static float ed_line_bottom(xie_editor *e, size_t li)
     return ed_line_top(e, li) + (float)nvis * e->line_h;
 }
 
+/* Bottom edge of a line in client DIPs; see ed_line_screen_top. */
+static float ed_line_screen_bottom(xie_editor *e, size_t li, float oy)
+{
+    return ed_line_screen_top(e, li, oy) + (ed_line_bottom(e, li) - ed_line_top(e, li));
+}
+
 /* A block-sized decoration (code background, quote bar) behind the visible
  * lines [lo, hi]. Edges outside the viewport are clipped by the target. */
 static void ed_fill_block(xie_editor *e, ID2D1RenderTarget *rt, ID2D1Brush *brush, int lo, int hi,
@@ -1526,8 +1536,8 @@ static void ed_fill_block(xie_editor *e, ID2D1RenderTarget *rt, ID2D1Brush *brus
     D2D1_RECT_F r;
     r.left = ox + x0;
     r.right = ox + x1;
-    r.top = oy - e->scroll + ed_line_top(e, (size_t)lo);
-    r.bottom = oy - e->scroll + ed_line_bottom(e, (size_t)hi);
+    r.top = ed_line_screen_top(e, (size_t)lo, oy);
+    r.bottom = ed_line_screen_bottom(e, (size_t)hi, oy);
     ID2D1RenderTarget_FillRectangle(rt, &r, brush);
 }
 
@@ -1537,7 +1547,7 @@ static void ed_draw_rule(xie_editor *e, ID2D1RenderTarget *rt, ID2D1Brush *brush
                          float ox, float oy)
 {
     if (!brush) return;
-    float top = oy - e->scroll + ed_line_top(e, (size_t)line) + e->line_h * 0.5f - 1.0f;
+    float top = ed_line_screen_top(e, (size_t)line, oy) + e->line_h * 0.5f - 1.0f;
     D2D1_RECT_F r;
     r.left = ox;
     r.right = ox + ed_content_width(e);
@@ -1555,7 +1565,7 @@ static void draw_line(xie_editor *e, ID2D1RenderTarget *rt, const xie_palette *p
 {
     xie_line *l = &e->lines[i];
     IDWriteTextLayout *lay = paint_layout(e, i);
-    float top = oy - e->scroll + ed_line_top(e, i);
+    float top = ed_line_screen_top(e, i, oy);
 
     if (has_sel) {
         g_paint_sel_rects += ed_line_sel_rects(e, i, a, b, ox, top, rt, pal->sel);

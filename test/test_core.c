@@ -147,22 +147,45 @@ static void test_list_marker(void)
 
     /* Every line of a list block is an item line (the scanner merges only
      * same-kind lines), so a zero marker inside one would be a block the
-     * renderer silently draws uncolored. */
+     * renderer silently draws uncolored. The line starts are walked, not
+     * written down, so editing the fixture cannot probe the wrong line. */
     static const char doc[] = "- one\n  1. two\n* three\n";
-    size_t starts[3];
-    starts[0] = 0;
-    starts[1] = 6;
-    starts[2] = 15;
     xie_blocks b;
     xie_blocks_init(&b);
     CHECK(xie_blocks_build(&b, doc, sizeof(doc) - 1) == 0, "build a list block");
     CHECK(b.count == 1 && b.items[0].kind == XIE_BLOCK_LIST, "three items are one list block");
-    for (size_t i = 0; i < 3; i++) {
-        size_t begin = starts[i];
+    size_t begin = 0;
+    for (int i = 0; i < 3 && begin < sizeof(doc) - 1; i++) {
         size_t end = begin;
         while (end < sizeof(doc) - 1 && doc[end] != '\n') end++;
         CHECK(xie_list_marker_len(doc + begin, end - begin) > 0, "every list line has a marker");
+        begin = end + 1;
     }
+    xie_blocks_free(&b);
+}
+
+/* The renderer resolves a line's style through xie_block_at_line; the wrong
+ * block at a boundary means the first line of a code block is painted in the
+ * body font and the last line of the previous block in monospace. */
+static void test_block_at_line(void)
+{
+    static const char doc[] = "# t\nbody\n\n> quote\n";
+    /* One block per line here: heading, paragraph, blank, quote. */
+    xie_blocks b;
+    xie_blocks_init(&b);
+    CHECK(xie_blocks_build(&b, doc, sizeof(doc) - 1) == 0, "build a four-line document");
+    CHECK(b.count == 4, "four blocks");
+
+    CHECK(xie_block_at_line(&b, 0) == &b.items[0], "line 0 is the heading");
+    CHECK(xie_block_at_line(&b, 1) == &b.items[1], "line 1 is the paragraph");
+    CHECK(xie_block_at_line(&b, 2) == &b.items[2], "line 2 is the blank block");
+    CHECK(xie_block_at_line(&b, 3) == &b.items[3], "line 3 is the quote");
+    CHECK(xie_block_at_line(&b, 4) == NULL, "past the last line there is no block");
+
+    xie_blocks empty;
+    xie_blocks_init(&empty);
+    CHECK(xie_block_at_line(&empty, 0) == NULL, "an empty table owns no line");
+    xie_blocks_free(&empty);
     xie_blocks_free(&b);
 }
 
@@ -1302,6 +1325,7 @@ int main(void)
     test_kinds();
     test_heading_levels();
     test_list_marker();
+    test_block_at_line();
     test_grouping();
     test_coverage_samples();
     test_parse_budget();
