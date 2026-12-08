@@ -1668,11 +1668,93 @@ static int xie_smoke_soft_wrap(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     xie_ed_char(&ed, L'b');
     if (!xie_ed_undo(&ed)) rc = 9;
     if (!ed_is(&ed, text)) rc = 10;
-    if (xie_ed_visual_measure(&ed, 0) != base) rc = 11;
+
+    /* Redo restores the edited line, and a second undo restores the cache. */
+    if (!xie_ed_redo(&ed)) rc = 11;
+    size_t redo_len = 0;
+    const char *redo_text = xie_ed_text(&ed, &redo_len);
+    if (redo_len != n + 1 || redo_text[n - 1] != 'b') rc = 12;
+    if (!xie_ed_undo(&ed)) rc = 13;
+    if (!ed_is(&ed, text)) rc = 14;
+    if (xie_ed_visual_measure(&ed, 0) != base) rc = 15;
 
     xie_ed_free(&ed);
     free(text);
     if (rc) printf("soft-wrap smoke: check %d failed\n", rc);
+    return rc;
+}
+
+/* Slice 3: the index must not trust an estimate for a long line above the
+ * viewport. Scroll into the line's real extent, prepare, and check that the
+ * line is measured, the following line is where its visual count says, and a
+ * click there lands on it. Also: wrapped selection has one rect per visual
+ * line, and a composition on a wrapped line keeps the buffer clean. */
+static int xie_smoke_wrap_scroll(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    int rc = 0;
+    const size_t n = 2000;
+    const size_t total = n + 1 + 5; /* 2000 a's + "\nshort" */
+    char *text = (char *)malloc(total + 1);
+    if (!text) return 1;
+    memset(text, 'a', n);
+    text[n] = '\n';
+    memcpy(text + n + 1, "short", 5);
+    text[total] = 0;
+
+    xie_editor ed;
+    xie_ed_init(&ed, dw, fmt);
+    xie_ed_set_text(&ed, text, total);
+    xie_ed_viewport(&ed, 200.0f, 600.0f);
+
+    /* 1700 DIPs is inside the long line's real extent; the estimate alone
+     * would map it to the following line. */
+    ed.scroll = 1700.0f;
+    xie_ed_prepare_view(&ed);
+    if (ed.lines[0].lay == NULL) rc = 2;
+    int nvis0 = ed.lines[0].nvis;
+    if (nvis0 <= 1) rc = 3;
+
+    ed.caret = ed.anchor = n + 1;
+    float x = 0.0f, y = 0.0f, h = 0.0f;
+    xie_ed_caret_metrics(&ed, &x, &y, &h);
+    float want = (float)nvis0 * ed.line_h;
+    /* The caret's py carries DWrite's first-line offset (a couple of DIPs),
+     * so assert it is on the line's first visual row, not exactly at its top. */
+    if (y < want - 0.5f || y >= want + ed.line_h) {
+        printf("wrap-scroll: y=%.1f want=%.1f nvis0=%d before=%d scroll=%.1f\n", y, want, nvis0,
+               xie_ed_visual_before(&ed, 1), ed.scroll);
+        rc = 4;
+    }
+
+    xie_ed_click(&ed, 1.0f, y - ed.scroll + h * 0.5f, 0.0f, 0.0f, 0);
+    if (ed.caret < n + 1 || ed.caret > total) rc = 5;
+
+    /* Composition on the wrapped line: the buffer is untouched until commit. */
+    ed.caret = ed.anchor = 1000;
+    xie_ed_ime_start(&ed);
+    static const WCHAR pinyin[] = {L'n', L'i', L'h', L'a', L'o'};
+    xie_ed_ime_compose(&ed, pinyin, 5);
+    if (!xie_ed_composing(&ed)) rc = 6;
+    if (!ed_is(&ed, text)) rc = 7;
+    float cx = 0.0f, cy = 0.0f, ch = 0.0f;
+    xie_ed_caret_metrics(&ed, &cx, &cy, &ch);
+    if (cy < 0.0f) rc = 8;
+    xie_ed_ime_compose(&ed, NULL, 0);
+    if (xie_ed_composing(&ed)) rc = 9;
+
+    /* A whole-line selection returns one rect per visual line. */
+    xie_ed_set_text(&ed, text, n);
+    xie_ed_viewport(&ed, 200.0f, 600.0f);
+    ed.anchor = 0;
+    ed.caret = n;
+    ed.scroll = 0.0f;
+    xie_ed_prepare_view(&ed);
+    int nvis = xie_ed_visual_measure(&ed, 0);
+    if (xie_ed_sel_rects_for_view(&ed) != nvis) rc = 10;
+
+    xie_ed_free(&ed);
+    free(text);
+    if (rc) printf("wrap-scroll smoke: check %d failed\n", rc);
     return rc;
 }
 
@@ -1877,6 +1959,9 @@ int xie_smoke(void)
 
         /* Soft-wrap interactions (slice 2): click, up/down, resize, undo. */
         if (rc == 0 && xie_smoke_soft_wrap(g.dw_factory, g.fmt_body) != 0) rc = 19;
+
+        /* Soft-wrap scroll/estimate correction (slice 3). */
+        if (rc == 0 && xie_smoke_wrap_scroll(g.dw_factory, g.fmt_body) != 0) rc = 20;
 
         xie_ed_free(&ed);
         app_release_all();

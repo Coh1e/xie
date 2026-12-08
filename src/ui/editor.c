@@ -448,6 +448,23 @@ static IDWriteTextLayout *paint_layout(xie_editor *e, size_t i)
     return line_layout(e, i);
 }
 
+/* Measure the line that owns a visual line, plus the line before it: an
+ * unmeasured long line above the viewport is the one whose estimate can put
+ * the visual line on the wrong side of a boundary. Settle and retry. */
+static size_t ed_settle_line(xie_editor *e, int vline)
+{
+    size_t li = xie_ed_visual_line_of(e, vline);
+    for (int iter = 0; iter < 4; iter++) {
+        if (li > 0) line_layout(e, li - 1);
+        line_layout(e, li);
+
+        size_t again = xie_ed_visual_line_of(e, vline);
+        if (again == li) break;
+        li = again;
+    }
+    return li;
+}
+
 /* A wrap-enabled copy of the body format, built from its public properties, so
  * visual-line measurement never toggles the format the renderer uses. */
 static IDWriteTextFormat *ed_make_wrap_format(IDWriteFactory *dw, IDWriteTextFormat *fmt)
@@ -946,7 +963,7 @@ void xie_ed_key(xie_editor *e, UINT vk, int ctrl, int shift)
         int target = vk == VK_UP ? vline - 1 : vline + 1;
         if (target < 0 || target >= total) return;
 
-        size_t tli = xie_ed_visual_line_of(e, target);
+        size_t tli = ed_settle_line(e, target);
         IDWriteTextLayout *tlay = line_layout(e, tli);
         if (!tlay) return;
 
@@ -1056,16 +1073,8 @@ void xie_ed_click(xie_editor *e, float x, float y, float ox, float oy, int exten
     if (ly < 0.0f) ly = 0.0f;
 
     int vline = (int)(ly / e->line_h);
-    size_t li = xie_ed_visual_line_of(e, vline);
+    size_t li = ed_settle_line(e, vline);
     IDWriteTextLayout *lay = line_layout(e, li);
-
-    /* The line may have been an estimate; measuring it can move the visual
-     * line to its neighbour. Two tries settle the AC's 2000-char case. */
-    size_t settled = xie_ed_visual_line_of(e, vline);
-    if (settled != li) {
-        li = settled;
-        lay = line_layout(e, li);
-    }
     if (!lay) return;
 
     xie_line *l = &e->lines[li];
@@ -1207,8 +1216,8 @@ static void ed_visible_lines(xie_editor *e, int *first, int *last)
     int vl = (int)((e->scroll + e->view_h) / e->line_h) + 1;
     if (vl > total) vl = total;
 
-    *first = (int)xie_ed_visual_line_of(e, vf);
-    *last = (int)xie_ed_visual_line_of(e, vl);
+    *first = (int)ed_settle_line(e, vf);
+    *last = (int)ed_settle_line(e, vl);
 }
 
 size_t xie_ed_prepare_view(xie_editor *e)
