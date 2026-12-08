@@ -10,6 +10,7 @@
 | 点选、←/→/Home/End、↑/↓、Shift 选区、Ctrl+A | `--smoke`：`xie_smoke_editor` |
 | 选中后输入/Backspace/Delete 替换或删除选区 | `--smoke`：`xie_smoke_editor` |
 | IME 组合、上屏替换选区、Esc 取消、组合中选区保持可见 | `--smoke`：`xie_smoke_ime_selection` |
+| 剪贴板 C/X/V（中文 + emoji，粘贴替换选区） | `--smoke`：`xie_smoke_clipboard`（剪贴板含非文本格式时跳过） |
 | 撤销/重做、保存点、光标边界 | `--smoke`：`xie_smoke_undo` / `xie_smoke_save_point` |
 | 组合串内联、下划线、组合中的选区几何 | `--shot --compose` 出 PNG，agent 看（见 IME 一节） |
 | 打开/保存编解码、行尾风格、冲突判定 | `test_core` 与 `--smoke` 的真盘往返 |
@@ -61,8 +62,8 @@ agent 直接看这张 PNG。
 
 ## 剪贴板与滚动
 
-- [ ] `Ctrl+C` / `Ctrl+V`：中文与 emoji 往返正确
-- [ ] `Ctrl+X` 剪切后原地删除
+C/X/V 已在自动化覆盖表里；这节只看鼠标/滚动：
+
 - [ ] 滚轮滚动，滚到头不越界
 - [ ] 光标移出视口时视图自动跟随
 

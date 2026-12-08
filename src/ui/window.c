@@ -1346,6 +1346,129 @@ static int xie_smoke_ime_selection(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     return rc;
 }
 
+/* The clipboard is process-global. Save what is there so a local check.ps1 does
+ * not eat the developer's text, and skip the test entirely when the clipboard
+ * holds a non-text format (our copy would EmptyClipboard and destroy it). */
+typedef struct {
+    int available; /* the clipboard could be opened */
+    int text_only; /* no non-text formats present */
+    WCHAR *text;   /* copy of the previous CF_UNICODETEXT, NULL = none */
+    size_t len;
+} clipboard_guard;
+
+static int clip_save(clipboard_guard *g)
+{
+    memset(g, 0, sizeof(*g));
+    if (!OpenClipboard(NULL)) return 0;
+
+    g->text_only = 1;
+    for (UINT f = EnumClipboardFormats(0); f != 0; f = EnumClipboardFormats(f)) {
+        if (f != CF_UNICODETEXT && f != CF_TEXT && f != CF_OEMTEXT && f != CF_LOCALE) {
+            g->text_only = 0;
+        }
+    }
+
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    if (h) {
+        const WCHAR *src = (const WCHAR *)GlobalLock(h);
+        if (src) {
+            size_t n = wcslen(src);
+            g->text = (WCHAR *)malloc((n + 1) * sizeof(WCHAR));
+            if (g->text) {
+                memcpy(g->text, src, (n + 1) * sizeof(WCHAR));
+                g->len = n;
+            }
+            GlobalUnlock(h);
+        }
+    }
+
+    CloseClipboard();
+    g->available = 1;
+    return 1;
+}
+
+static void clip_restore(const clipboard_guard *g)
+{
+    if (!g->available || !OpenClipboard(NULL)) return;
+
+    EmptyClipboard();
+    if (g->text) {
+        HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (g->len + 1) * sizeof(WCHAR));
+        if (mem) {
+            WCHAR *dst = (WCHAR *)GlobalLock(mem);
+            if (dst) {
+                memcpy(dst, g->text, (g->len + 1) * sizeof(WCHAR));
+                GlobalUnlock(mem);
+                if (!SetClipboardData(CF_UNICODETEXT, mem)) GlobalFree(mem);
+            } else {
+                GlobalFree(mem);
+            }
+        }
+    }
+    CloseClipboard();
+}
+
+static void clip_free(clipboard_guard *g)
+{
+    free(g->text);
+    memset(g, 0, sizeof(*g));
+}
+
+/* Clipboard round-trip through the same keys the window uses: Ctrl+C, Ctrl+X,
+ * Ctrl+V, with Chinese and an emoji, and paste over a selection. Restores the
+ * previous clipboard text afterwards. */
+static int xie_smoke_clipboard(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    clipboard_guard guard;
+    if (!clip_save(&guard)) {
+        printf("clipboard smoke: skipped (clipboard busy)\n");
+        return 0;
+    }
+    if (!guard.text_only) {
+        printf("clipboard smoke: skipped (non-text clipboard)\n");
+        clip_free(&guard);
+        return 0;
+    }
+
+    static const char clip_text[] = "hello \xE4\xB8\x96\xE7\x95\x8C \xF0\x9F\x98\x80";
+    const size_t clip_len = sizeof(clip_text) - 1;
+
+    int rc = 0;
+    xie_editor ed;
+    xie_ed_init(&ed, dw, fmt);
+    xie_ed_viewport(&ed, 800.0f, 600.0f);
+
+    xie_ed_set_text(&ed, clip_text, clip_len);
+    xie_ed_key(&ed, 'A', 1, 0);
+    xie_ed_key(&ed, 'C', 1, 0);
+    if (!ed_is(&ed, clip_text)) rc = 1; /* copy does not touch the buffer */
+
+    xie_ed_set_text(&ed, "", 0);
+    xie_ed_key(&ed, 'V', 1, 0);
+    if (!ed_is(&ed, clip_text)) rc = 2; /* Chinese + emoji round-trip */
+
+    xie_ed_set_text(&ed, clip_text, clip_len);
+    xie_ed_key(&ed, 'A', 1, 0);
+    xie_ed_key(&ed, 'X', 1, 0);
+    if (!ed_is(&ed, "")) rc = 3;
+    xie_ed_key(&ed, 'V', 1, 0);
+    if (!ed_is(&ed, clip_text)) rc = 4;
+
+    char expected[sizeof(clip_text) + 4];
+    snprintf(expected, sizeof(expected), "a%sc", clip_text);
+    xie_ed_set_text(&ed, "abc", 3);
+    ed.anchor = 1;
+    ed.caret = 2;
+    xie_ed_key(&ed, 'V', 1, 0);
+    if (!ed_is(&ed, expected)) rc = 5; /* paste replaces the selection */
+
+    xie_ed_free(&ed);
+    clip_restore(&guard);
+    clip_free(&guard);
+    if (rc) printf("clipboard smoke: check %d failed\n", rc);
+    return rc;
+}
+
 /* Editor-level manual-checklist items that do not need a window: click maps to
  * a text position, the movement keys move the caret, Shift extends the
  * selection, a typed character replaces a selection, Backspace/Delete remove
@@ -1530,6 +1653,9 @@ int xie_smoke(void)
 
         /* Click, movement keys and selection editing, without a window. */
         if (rc == 0 && xie_smoke_editor(g.dw_factory, g.fmt_body) != 0) rc = 15;
+
+        /* Clipboard round-trip; restores the previous clipboard text. */
+        if (rc == 0 && xie_smoke_clipboard(g.dw_factory, g.fmt_body) != 0) rc = 16;
 
         xie_ed_free(&ed);
         app_release_all();
