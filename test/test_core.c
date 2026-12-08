@@ -22,6 +22,16 @@ static void check_coverage(const char *text, size_t len, const char *label)
     xie_blocks_init(&b);
     CHECK(xie_blocks_build(&b, text, len) == 0, label);
 
+    /* Non-empty text must produce blocks: a build that silently returns zero
+     * must not pass the tiling checks by skipping them. */
+    if (len > 0) CHECK(b.count > 0, "non-empty text produces blocks");
+    if (len == 0) CHECK(b.count == 0, "empty text produces no blocks");
+
+    for (size_t i = 1; i < b.count; i++) {
+        CHECK(b.items[i].first_line == b.items[i - 1].last_line + 1,
+              "block line ranges are consecutive");
+    }
+
     if (b.count > 0) {
         CHECK(b.items[0].start == 0, "first block starts at 0");
         CHECK(b.items[b.count - 1].end == len, "last block ends at len");
@@ -103,6 +113,15 @@ static void test_grouping(void)
     CHECK(b.count == 3 && b.items[0].kind == XIE_BLOCK_TABLE, "table header starts table");
     CHECK(b.count == 3 && b.items[1].kind == XIE_BLOCK_BLANK, "blank after table");
     xie_blocks_free(&b);
+
+        /* A pipe-less delimiter row must not start a table (it is an HR). */
+        const char *not_table = "foo | bar\n---\n";
+        xie_blocks_init(&b);
+        xie_blocks_build(&b, not_table, strlen(not_table));
+        CHECK(b.count == 2, "pipe row + hr is two blocks");
+        CHECK(b.count == 2 && b.items[0].kind == XIE_BLOCK_PARAGRAPH, "pipe row stays text");
+        CHECK(b.count == 2 && b.items[1].kind == XIE_BLOCK_HR, "pipe-less row is hr");
+        xie_blocks_free(&b);
 }
 
 static void test_coverage_samples(void)

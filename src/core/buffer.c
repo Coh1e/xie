@@ -1,7 +1,9 @@
-﻿#include "buffer.h"
+#include "buffer.h"
 
 #include <stdlib.h>
 #include <string.h>
+
+#include "grow.h"
 
 void xie_buf_init(xie_buffer *b)
 {
@@ -20,19 +22,7 @@ void xie_buf_free(xie_buffer *b)
 
 static int buf_reserve(xie_buffer *b, size_t need)
 {
-    if (need <= b->cap) return 0;
-
-    size_t cap = b->cap ? b->cap : 256;
-    while (cap < need) {
-        if (cap > (size_t)-1 / 2) return -1;
-        cap *= 2;
-    }
-
-    char *p = (char *)realloc(b->data, cap);
-    if (!p) return -1;
-    b->data = p;
-    b->cap = cap;
-    return 0;
+    return xie_grow((void **)&b->data, &b->cap, need, 1);
 }
 
 int xie_buf_set(xie_buffer *b, const char *src, size_t n)

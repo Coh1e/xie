@@ -39,7 +39,7 @@ typedef struct {
     float line_h;
 
     xie_blocks blocks;   /* block table, rebuilt lazily after edits */
-    int blocks_dirty;
+    int blocks_stale;
     size_t lines_rebuilt; /* how many line layouts have been built */
 
     uint32_t text_rev; /* bumps on every edit; layouts key off per-line hash */
@@ -104,7 +104,7 @@ int xie_ed_sel_rects_for_view(xie_editor *e);
 
 /* Block table access (built lazily; safe to call at any time). */
 size_t xie_ed_block_count(xie_editor *e);
-void xie_ed_block_span(xie_editor *e, size_t index, int *kind, size_t *start, size_t *end);
+const xie_block *xie_ed_block_at(xie_editor *e, size_t index);
 
 /* Number of line layouts built since the last reset; used to prove that an
  * edit only re-lays out the block it touched. */

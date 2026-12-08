@@ -6,6 +6,8 @@
 #include <string.h>
 #include <wchar.h>
 
+#include "../core/grow.h"
+
 /* ---------------------------------------------------------------- utf8/utf16 */
 
 static size_t seq_len(const char *s, size_t n, size_t i)
@@ -134,13 +136,12 @@ static void line_free(xie_line *l)
 static int lines_reserve(xie_editor *e, size_t need)
 {
     if (need <= e->lines_cap) return 0;
-    size_t cap = e->lines_cap ? e->lines_cap : 64;
-    while (cap < need) cap *= 2;
-    xie_line *p = (xie_line *)realloc(e->lines, cap * sizeof(xie_line));
-    if (!p) return -1;
-    memset(p + e->lines_cap, 0, (cap - e->lines_cap) * sizeof(xie_line));
-    e->lines = p;
-    e->lines_cap = cap;
+
+    size_t old_cap = e->lines_cap;
+    if (xie_grow((void **)&e->lines, &e->lines_cap, need, sizeof(xie_line)) != 0) {
+        return -1;
+    }
+    memset(e->lines + old_cap, 0, (e->lines_cap - old_cap) * sizeof(xie_line));
     return 0;
 }
 
@@ -177,7 +178,7 @@ static void ed_reindex(xie_editor *e)
 
     for (size_t k = idx; k < e->nlines; k++) line_free(&e->lines[k]);
     e->nlines = idx;
-    e->blocks_dirty = 1;
+    e->blocks_stale = 1;
     e->text_rev++;
 }
 
@@ -767,25 +768,20 @@ size_t xie_ed_line_count(const xie_editor *e)
 
 size_t xie_ed_block_count(xie_editor *e)
 {
-    if (e->blocks_dirty) {
-        xie_blocks_build(&e->blocks, e->buf.data, e->buf.len);
-        e->blocks_dirty = 0;
+    if (e->blocks_stale) {
+        if (xie_blocks_build(&e->blocks, e->buf.data, e->buf.len) == 0) {
+            e->blocks_stale = 0;
+        }
+        /* On failure the table stays marked stale: an empty table is never
+         * reported as current. */
     }
     return e->blocks.count;
 }
 
-void xie_ed_block_span(xie_editor *e, size_t index, int *kind, size_t *start, size_t *end)
+const xie_block *xie_ed_block_at(xie_editor *e, size_t index)
 {
-    (void)xie_ed_block_count(e);
-    if (index < e->blocks.count) {
-        if (kind) *kind = (int)e->blocks.items[index].kind;
-        if (start) *start = e->blocks.items[index].start;
-        if (end) *end = e->blocks.items[index].end;
-    } else {
-        if (kind) *kind = -1;
-        if (start) *start = 0;
-        if (end) *end = 0;
-    }
+    if (xie_ed_block_count(e) <= index) return NULL;
+    return &e->blocks.items[index];
 }
 
 size_t xie_ed_lines_rebuilt(const xie_editor *e)
@@ -867,6 +863,48 @@ int xie_ed_sel_rects_for_view(xie_editor *e)
     return total;
 }
 
+/* One line's selection, text and composition underline. */
+static void draw_line(xie_editor *e, ID2D1RenderTarget *rt, size_t i,
+                      ID2D1SolidColorBrush *text, ID2D1SolidColorBrush *sel,
+                      ID2D1SolidColorBrush *accent,
+                      size_t a, size_t b, int has_sel,
+                      float ox, float oy)
+{
+    xie_line *l = &e->lines[i];
+    float top = oy - e->scroll + (float)i * e->line_h;
+
+    if (has_sel) {
+        g_paint_sel_rects += ed_line_sel_rects(e, i, a, b, ox, top, rt, sel);
+    }
+
+    IDWriteTextLayout *lay = paint_layout(e, i);
+    if (lay) {
+        D2D1_POINT_2F at;
+        at.x = ox;
+        at.y = top;
+        ID2D1RenderTarget_DrawTextLayout(rt, at, lay, (ID2D1Brush *)text,
+                                         D2D1_DRAW_TEXT_OPTIONS_NONE);
+    }
+
+    if (e->composing && e->comp_lay && e->comp_line == (int)i && e->comp_len > 0) {
+        UINT32 cu = (UINT32)u16_of_byte(e->buf.data + l->start, l->len,
+                                        e->caret - l->start);
+        DWRITE_HIT_TEST_METRICS rects[8];
+        UINT32 got = 0;
+        if (SUCCEEDED(IDWriteTextLayout_HitTestTextRange(e->comp_lay, cu, e->comp_len,
+                                                         ox, top, rects, 8, &got))) {
+            for (UINT32 k = 0; k < got; k++) {
+                D2D1_RECT_F r;
+                r.left = rects[k].left;
+                r.top = rects[k].top + rects[k].height - 2.0f;
+                r.right = rects[k].left + rects[k].width;
+                r.bottom = rects[k].top + rects[k].height;
+                ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)accent);
+            }
+        }
+    }
+}
+
 void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
                   ID2D1SolidColorBrush *text,
                   ID2D1SolidColorBrush *sel,
@@ -885,41 +923,20 @@ void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
     int last = (int)((e->scroll + e->view_h) / e->line_h) + 1;
     if (last > (int)e->nlines) last = (int)e->nlines;
 
-    for (int i = first; i < last; i++) {
-        xie_line *l = &e->lines[i];
-        float top = oy - e->scroll + (float)i * e->line_h;
-        size_t line_end = l->start + l->len;
-        (void)line_end;
+    /* Walk blocks, not lines: only blocks intersecting the viewport are laid
+     * out and drawn. This is the "块 + 行" render path (T3). */
+    size_t nblocks = xie_ed_block_count(e);
+    size_t bi = 0;
+    while (bi < nblocks && (int)e->blocks.items[bi].last_line < first) bi++;
 
-        if (has_sel) {
-            g_paint_sel_rects += ed_line_sel_rects(e, (size_t)i, a, b, ox, top, rt, sel);
-        }
+    for (; bi < nblocks; bi++) {
+        const xie_block *blk = &e->blocks.items[bi];
+        if ((int)blk->first_line > last) break;
 
-        IDWriteTextLayout *lay = paint_layout(e, (size_t)i);
-        if (lay) {
-            D2D1_POINT_2F at;
-            at.x = ox;
-            at.y = top;
-            ID2D1RenderTarget_DrawTextLayout(rt, at, lay, (ID2D1Brush *)text,
-                                             D2D1_DRAW_TEXT_OPTIONS_NONE);
-        }
-
-        if (e->composing && e->comp_lay && e->comp_line == i && e->comp_len > 0) {
-            UINT32 cu = (UINT32)u16_of_byte(e->buf.data + l->start, l->len,
-                                            e->caret - l->start);
-            DWRITE_HIT_TEST_METRICS rects[8];
-            UINT32 got = 0;
-            if (SUCCEEDED(IDWriteTextLayout_HitTestTextRange(e->comp_lay, cu, e->comp_len,
-                                                             ox, top, rects, 8, &got))) {
-                for (UINT32 k = 0; k < got; k++) {
-                    D2D1_RECT_F r;
-                    r.left = rects[k].left;
-                    r.top = rects[k].top + rects[k].height - 2.0f;
-                    r.right = rects[k].left + rects[k].width;
-                    r.bottom = rects[k].top + rects[k].height;
-                    ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)accent);
-                }
-            }
+        int lo = first > (int)blk->first_line ? first : (int)blk->first_line;
+        int hi = last < (int)blk->last_line ? last : (int)blk->last_line;
+        for (int li = lo; li <= hi; li++) {
+            draw_line(e, rt, (size_t)li, text, sel, accent, a, b, has_sel, ox, oy);
         }
     }
 
@@ -934,7 +951,6 @@ void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
         ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)accent);
     }
 }
-
 /* ----------------------------------------------------------------- selftest */
 
 int xie_ed_selftest(void)

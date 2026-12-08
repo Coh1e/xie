@@ -25,8 +25,10 @@ typedef enum {
 
 typedef struct {
     xie_block_kind kind;
-    size_t start; /* byte offset, inclusive */
-    size_t end;   /* byte offset, exclusive */
+    size_t start;      /* byte offset, inclusive */
+    size_t end;        /* byte offset, exclusive */
+    size_t first_line; /* line index of the first line, inclusive */
+    size_t last_line;  /* line index of the last line, inclusive */
 } xie_block;
 
 typedef struct {

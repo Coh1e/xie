@@ -689,17 +689,15 @@ int xie_smoke(void)
         size_t doc_len = sizeof(doc) - 1;
         xie_ed_set_text(&ed, doc, doc_len);
         size_t nblocks = xie_ed_block_count(&ed);
-        if (nblocks < 3) rc = 9;
-        size_t covered = 0;
-        for (size_t i = 0; i < nblocks; i++) {
-            int kind = -1;
-            size_t s = 0, en = 0;
-            xie_ed_block_span(&ed, i, &kind, &s, &en);
-            if (s != covered || en <= s) { rc = 9; break; }
-            covered = en;
+        const xie_block *first_block = xie_ed_block_at(&ed, 0);
+        const xie_block *last_block = xie_ed_block_at(&ed, nblocks ? nblocks - 1 : 0);
+        /* Full coverage is asserted by test_core; smoke only checks that the
+         * table is wired to the editor and spans the buffer. */
+        if (nblocks < 3 || !first_block || !last_block) {
+            rc = 9;
+        } else if (first_block->start != 0 || last_block->end != doc_len) {
+            rc = 9;
         }
-        if (covered != doc_len) rc = 9;
-
         /* An edit re-lays out only the line it touched. */
         const char *three_para = "one\n\ntwo\n\nthree\n";
         size_t three_len = sizeof(three_para) - 1;
@@ -710,7 +708,7 @@ int xie_smoke(void)
         ed.anchor = 6;
         xie_ed_reset_lines_rebuilt(&ed);
         xie_ed_char(&ed, L'x');
-        if (xie_ed_lines_rebuilt(&ed) > 2) rc = 10;
+        if (xie_ed_lines_rebuilt(&ed) != 1) rc = 10;
         xie_ed_free(&ed);
         app_release_all();
     }
