@@ -80,6 +80,8 @@ static void styled_free(styled *s)
 
 /* ---------------------------------------------------------------- inline scan */
 
+static int is_blank_byte(char c);
+
 /* Escapable ASCII punctuation, CommonMark's set. */
 static int ascii_punct(unsigned char c)
 {
@@ -168,7 +170,17 @@ static int scan_inline(styled *out, const char *s, size_t n, int depth)
             unsigned int style = use == 3   ? (XIE_RUN_STRONG | XIE_RUN_EMPH)
                                  : use == 2 ? XIE_RUN_STRONG
                                             : XIE_RUN_EMPH;
-            size_t close = find_stars(s, i + use, n, use);
+            /* Flanking rules, simplified: an opener must be followed by text and
+             * a closer preceded by it. Without this "2 * 3 * 4" would italicise
+             * the middle. */
+            int opener = i + use < n && !is_blank_byte(s[i + use]);
+            size_t close = n;
+            if (opener) {
+                close = find_stars(s, i + use, n, use);
+                while (close < n && close > i + use && is_blank_byte(s[close - 1])) {
+                    close = find_stars(s, close + use, n, use);
+                }
+            }
             if (close < n && close > i + use) {
                 size_t start = out->text.len;
                 if (scan_inline(out, s + i + use, close - (i + use), depth + 1) != 0) return -1;
@@ -182,7 +194,14 @@ static int scan_inline(styled *out, const char *s, size_t n, int depth)
         }
 
         if (c == '~' && i + 1 < n && s[i + 1] == '~') {
-            size_t close = find_bytes(s, i + 2, n, "~~", 2);
+            int opener = i + 2 < n && !is_blank_byte(s[i + 2]);
+            size_t close = n;
+            if (opener) {
+                close = find_bytes(s, i + 2, n, "~~", 2);
+                while (close < n && close > i + 2 && is_blank_byte(s[close - 1])) {
+                    close = find_bytes(s, close + 2, n, "~~", 2);
+                }
+            }
             if (close < n && close > i + 2) {
                 size_t start = out->text.len;
                 if (scan_inline(out, s + i + 2, close - (i + 2), depth + 1) != 0) return -1;
@@ -390,21 +409,6 @@ static int parse_heading(xie_display_block *b, const char *text, size_t start, s
     return 0;
 }
 
-/* Columns of indentation before a line's first non-blank byte. */
-static size_t indent_columns(const char *s, size_t n)
-{
-    size_t col = 0;
-    for (size_t i = 0; i < n; i++) {
-        if (s[i] == ' ')
-            col++;
-        else if (s[i] == '\t')
-            col += 4;
-        else
-            break;
-    }
-    return col;
-}
-
 /* Ordered marker value ("12." -> 12). */
 static unsigned int ordered_number(const char *s, size_t n)
 {
@@ -464,7 +468,7 @@ static int parse_list_block(xie_display_block *b, const char *text, size_t start
             continue;
         }
 
-        size_t indent = indent_columns(text + pos, linelen);
+        size_t indent = xie_indent_cols(text + pos, linelen, NULL);
         size_t first = 0;
         while (first < linelen && (text[pos + first] == ' ' || text[pos + first] == '\t')) first++;
         char mark = text[pos + first];
@@ -598,7 +602,7 @@ static int split_cells(const char *line, size_t len, cell_spans *out)
 }
 
 /* Column alignment from a delimiter cell ("---", ":---:", "---:"). */
-static unsigned char cell_align(const char *s, size_t n)
+static xie_align cell_align(const char *s, size_t n)
 {
     size_t a = 0, e = n;
     span_trim(s, &a, &e);
@@ -610,8 +614,7 @@ static unsigned char cell_align(const char *s, size_t n)
     return XIE_ALIGN_LEFT;
 }
 
-static int fill_cell(xie_display_cell *cell, const char *s, size_t len, unsigned char align,
-                     int header)
+static int fill_cell(xie_display_cell *cell, const char *s, size_t len, xie_align align, int header)
 {
     styled st;
     memset(&st, 0, sizeof(st));
@@ -635,7 +638,7 @@ static int fill_cell(xie_display_cell *cell, const char *s, size_t len, unsigned
 
 static int table_row_push(xie_display_block *b, const char *line, size_t line_start,
                           size_t line_end, const cell_spans *spans, size_t ncols,
-                          const unsigned char *aligns, int header)
+                          const xie_align *aligns, int header)
 {
     xie_display_row *row = rows_push(b);
     if (!row) return -1;
@@ -671,7 +674,7 @@ static int parse_table_block(xie_display_block *b, const char *text, size_t star
     if (split_cells(text + line_start, le - line_start, &header) != 0) return -1;
     size_t ncols = header.count ? header.count : 1;
 
-    unsigned char *aligns = (unsigned char *)calloc(ncols, sizeof(unsigned char));
+    xie_align *aligns = (xie_align *)calloc(ncols, sizeof(xie_align));
     if (!aligns) {
         cells_free(&header);
         return -1;

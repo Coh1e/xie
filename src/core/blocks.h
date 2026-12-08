@@ -54,6 +54,11 @@ size_t xie_list_marker_len(const char *text, size_t len);
  * cannot disagree about where a line's text starts. Each takes one line
  * without its trailing newline. */
 
+/* Columns of leading indentation (a space counts 1, a tab 4) and the byte
+ * offset of the first non-blank byte. The scanner, the list marker and the
+ * display model all share this rule. */
+size_t xie_indent_cols(const char *text, size_t len, size_t *content);
+
 /* Parse an ATX heading line: level 1..6 and the text range [*start, *end) after
  * the opening '#' run and before an optional closing '#' run. Returns 0 when
  * the line is not a heading. The display model strips the marker through this

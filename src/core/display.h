@@ -2,7 +2,7 @@
  * table (ADR-0012).
  *
  * One display block per source block, in the same order, so a block index is a
- * valid scroll anchor on both sides. Each block is parsed into display rows on
+ * valid block anchor on both sides. Each block is parsed into display rows on
  * demand: a 1 MB document has tens of thousands of blocks, and only the blocks
  * the viewport touches are ever drawn.
  *
@@ -55,21 +55,21 @@ typedef struct {
 } xie_display_run;
 
 /* Table cell alignment, from the delimiter row. */
-enum { XIE_ALIGN_LEFT = 0, XIE_ALIGN_CENTER, XIE_ALIGN_RIGHT };
+typedef enum { XIE_ALIGN_LEFT = 0, XIE_ALIGN_CENTER, XIE_ALIGN_RIGHT } xie_align;
 
 typedef struct {
     char *text; /* UTF-8, NUL-terminated; never NULL when parsed */
     size_t len;
     xie_display_run *runs;
     size_t nruns;
-    size_t runs_cap;     /* internal growth capacity */
-    unsigned char align; /* xie align enum */
+    size_t runs_cap; /* internal growth capacity */
+    xie_align align;
 } xie_display_cell;
 
 typedef struct {
     xie_row_kind kind;
-    unsigned char level;   /* heading level 1..6, else 0 */
-    unsigned char marker;  /* xie_list_kind for LIST/TASK */
+    unsigned char level; /* heading level 1..6, else 0 */
+    xie_list_kind marker;
     unsigned char checked; /* 1 when a task item is checked */
     unsigned char header;  /* 1 for a table's header row */
     unsigned int number;   /* ordered list marker value; 0 elsewhere */

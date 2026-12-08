@@ -26,7 +26,6 @@ typedef struct {
     size_t top_cap;
 
     float scroll;
-    float view_w;
     float view_h;
     float content_w;
 

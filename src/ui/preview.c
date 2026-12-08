@@ -25,16 +25,22 @@
 #define PV_RULE_H 24.0f
 #define PV_BLANK_H 8.0f
 
+/* One measured display row: where its layout starts and how tall it is. The
+ * three always travel together, so they are one struct. */
+struct xie_pv_row {
+    size_t first; /* index into the block's layout array */
+    float h;
+    UINT32 marker; /* UTF-16 length of a list marker prefix, 0 = none */
+};
+
 /* One block's layouts and geometry. cache[i] matches disp.blocks[i]; both are
  * invalidated by the block hash or a width change. */
 struct xie_pv_block {
     IDWriteTextLayout **lays; /* rows, or row-major cells for a table */
     size_t nlays;
     size_t lays_cap;
-    size_t *row_first;  /* row -> first layout index, nrows + 1 entries */
-    float *row_h;       /* measured height of each row */
-    UINT32 *row_marker; /* UTF-16 length of a list marker prefix, 0 = none */
-    float *col_x;       /* table: ncols + 1 column boundaries */
+    struct xie_pv_row *rows;
+    float *col_x; /* table: ncols + 1 column boundaries */
     size_t ncols;
     float height;
     uint32_t hash;
@@ -84,6 +90,8 @@ static IDWriteTextLayout *pv_layout(xie_preview *p, const char *text, size_t len
     IDWriteTextFormat *fmt = xie_ed_format(p->ed, style);
     if (!fmt) return NULL;
 
+    /* One UTF-16 unit per UTF-8 byte, plus a surrogate pair and the NUL: a
+     * 4-byte sequence turns into two units, never more. */
     size_t cap = len * 2 + 2;
     WCHAR *w = (WCHAR *)malloc(cap * sizeof(WCHAR));
     if (!w) return NULL;
@@ -170,20 +178,16 @@ static void pv_block_reset(struct xie_pv_block *c)
         if (c->lays[i]) IDWriteTextLayout_Release(c->lays[i]);
     }
     free(c->lays);
-    free(c->row_first);
-    free(c->row_h);
-    free(c->row_marker);
+    free(c->rows);
     free(c->col_x);
     memset(c, 0, sizeof(*c));
 }
 
-/* Allocate the per-row arrays a non-table block needs. */
+/* Allocate the per-row array a block needs. */
 static int pv_block_rows(struct xie_pv_block *c, size_t nrows)
 {
-    c->row_first = (size_t *)calloc(nrows + 1, sizeof(size_t));
-    c->row_h = (float *)calloc(nrows ? nrows : 1, sizeof(float));
-    c->row_marker = (UINT32 *)calloc(nrows ? nrows : 1, sizeof(UINT32));
-    if (!c->row_first || !c->row_h || !c->row_marker) return -1;
+    c->rows = (struct xie_pv_row *)calloc(nrows ? nrows : 1, sizeof(struct xie_pv_row));
+    if (!c->rows) return -1;
     c->nrows = nrows;
     return 0;
 }
@@ -194,13 +198,10 @@ static int pv_measure_table(xie_preview *p, struct xie_pv_block *c, const xie_di
     size_t ncols = nrows ? db->rows[0].ncells : 0;
     c->ncols = ncols;
     c->nrows = nrows;
-    c->row_first = (size_t *)calloc(nrows + 1, sizeof(size_t));
-    c->row_h = (float *)calloc(nrows ? nrows : 1, sizeof(float));
-    c->row_marker = (UINT32 *)calloc(nrows ? nrows : 1, sizeof(UINT32));
+    c->rows = (struct xie_pv_row *)calloc(nrows ? nrows : 1, sizeof(struct xie_pv_row));
     c->col_x = (float *)calloc(ncols + 1, sizeof(float));
-    if (!c->row_first || !c->row_h || !c->row_marker || !c->col_x) return -1;
+    if (!c->rows || !c->col_x) return -1;
     if (ncols == 0) {
-        c->row_first[0] = 0;
         c->height = PV_GAP;
         return 0;
     }
@@ -209,10 +210,18 @@ static int pv_measure_table(xie_preview *p, struct xie_pv_block *c, const xie_di
     if (avail < 40.0f) avail = 40.0f;
 
     /* Natural width of each column: lay every cell out unbounded and keep the
-     * widest. Short tables only, so the extra layouts are cheap. */
+     * widest. The extra layouts are bounded by the cell count: a table with
+     * more than 512 cells gets equal-width columns instead. */
+    int natural_widths = nrows * ncols <= 512;
     float *natural = (float *)calloc(ncols, sizeof(float));
     if (!natural) return -1;
-    for (size_t r = 0; r < nrows; r++) {
+    if (!natural_widths) {
+        float each = avail / (float)ncols;
+        for (size_t col = 0; col < ncols; col++) {
+            natural[col] = each > 2.0f * PV_CELL_PAD ? each - 2.0f * PV_CELL_PAD : 0.0f;
+        }
+    }
+    for (size_t r = 0; natural_widths && r < nrows; r++) {
         const xie_display_row *row = &db->rows[r];
         for (size_t col = 0; col < ncols && col < row->ncells; col++) {
             const xie_display_cell *cell = &row->cells[col];
@@ -249,7 +258,7 @@ static int pv_measure_table(xie_preview *p, struct xie_pv_block *c, const xie_di
     float y = 0.0f;
     for (size_t r = 0; r < nrows; r++) {
         const xie_display_row *row = &db->rows[r];
-        c->row_first[r] = c->nlays;
+        c->rows[r].first = c->nlays;
         float rh = 0.0f;
         for (size_t col = 0; col < ncols; col++) {
             const xie_display_cell *cell = col < row->ncells ? &row->cells[col] : NULL;
@@ -269,10 +278,9 @@ static int pv_measure_table(xie_preview *p, struct xie_pv_block *c, const xie_di
             }
             if (h > rh) rh = h;
         }
-        c->row_h[r] = rh + 2.0f * PV_CELL_PAD;
-        y += c->row_h[r];
+        c->rows[r].h = rh + 2.0f * PV_CELL_PAD;
+        y += c->rows[r].h;
     }
-    c->row_first[nrows] = c->nlays;
 
     c->height = y + 2.0f * PV_TABLE_PAD + PV_GAP;
     return 0;
@@ -312,7 +320,7 @@ static int pv_measure_block(xie_preview *p, size_t bi)
     float y = 0.0f;
     for (size_t r = 0; r < rd->nrows; r++) {
         const xie_display_row *row = &rd->rows[r];
-        c->row_first[r] = c->nlays;
+        c->rows[r].first = c->nlays;
         float h = 0.0f;
 
         if (row->kind == XIE_ROW_RULE) {
@@ -358,15 +366,14 @@ static int pv_measure_block(xie_preview *p, size_t bi)
                     pv_block_reset(c);
                     return -1;
                 }
-                c->row_marker[r] = marker;
+                c->rows[r].marker = marker;
             }
             if (h <= 0.0f) h = pv_line_h(p);
         }
 
-        c->row_h[r] = h;
+        c->rows[r].h = h;
         y += h;
     }
-    c->row_first[rd->nrows] = c->nlays;
 
     float pad = 0.0f;
     if (rd->kind == XIE_BLOCK_CODE) pad = 2.0f * PV_CODE_PAD;
@@ -637,7 +644,7 @@ static void pv_draw_table(xie_preview *p, ID2D1RenderTarget *rt, const xie_palet
     float bottom = top + content_h;
 
     pv_fill_rect(rt, ox, top, ox + width, top + 1.0f, (ID2D1Brush *)pal->rule);
-    float header_bottom = top + PV_TABLE_PAD + (c->nrows ? c->row_h[0] : 0.0f);
+    float header_bottom = top + PV_TABLE_PAD + (c->nrows ? c->rows[0].h : 0.0f);
     pv_fill_rect(rt, ox, header_bottom, ox + width, header_bottom + 1.0f, (ID2D1Brush *)pal->rule);
     pv_fill_rect(rt, ox, bottom, ox + width, bottom + 1.0f, (ID2D1Brush *)pal->rule);
     for (size_t col = 1; col < c->ncols; col++) {
@@ -649,7 +656,7 @@ static void pv_draw_table(xie_preview *p, ID2D1RenderTarget *rt, const xie_palet
     for (size_t r = 0; r < c->nrows; r++) {
         const xie_display_row *row = &db->rows[r];
         for (size_t col = 0; col < c->ncols && col < row->ncells; col++) {
-            size_t idx = c->row_first[r] + col;
+            size_t idx = c->rows[r].first + col;
             if (idx >= c->nlays) break;
             const xie_display_cell *cell = &row->cells[col];
             float cell_w = (c->col_x[col + 1] - c->col_x[col]) - 2.0f * PV_CELL_PAD;
@@ -665,7 +672,7 @@ static void pv_draw_table(xie_preview *p, ID2D1RenderTarget *rt, const xie_palet
             float x = ox + c->col_x[col] + PV_CELL_PAD + dx;
             pv_draw_line(p, rt, pal, c->lays[idx], x, y + PV_CELL_PAD, (ID2D1Brush *)pal->text, 0);
         }
-        y += c->row_h[r];
+        y += c->rows[r].h;
     }
 }
 
@@ -703,7 +710,7 @@ static void pv_draw_block(xie_preview *p, ID2D1RenderTarget *rt, const xie_palet
             pv_fill_rect(rt, ox, y + PV_RULE_H * 0.5f - 1.0f, ox + p->content_w,
                          y + PV_RULE_H * 0.5f + 1.0f, (ID2D1Brush *)pal->rule);
         } else {
-            IDWriteTextLayout *lay = c->row_first[r] < c->nlays ? c->lays[c->row_first[r]] : NULL;
+            IDWriteTextLayout *lay = c->rows[r].first < c->nlays ? c->lays[c->rows[r].first] : NULL;
             float x = ox;
             if (row->kind == XIE_ROW_QUOTE) x += PV_QUOTE_INDENT;
             if (row->kind == XIE_ROW_LIST || row->kind == XIE_ROW_TASK) {
@@ -713,16 +720,16 @@ static void pv_draw_block(xie_preview *p, ID2D1RenderTarget *rt, const xie_palet
 
             ID2D1Brush *brush =
                 row->kind == XIE_ROW_QUOTE ? (ID2D1Brush *)pal->muted : (ID2D1Brush *)pal->text;
-            pv_draw_line(p, rt, pal, lay, x, y, brush, c->row_marker[r]);
+            pv_draw_line(p, rt, pal, lay, x, y, brush, c->rows[r].marker);
 
             if (row->kind == XIE_ROW_TASK) {
                 float bx = ox + (float)row->indent * PV_LIST_INDENT;
-                float by = y + (c->row_h[r] - PV_TASK_BOX) * 0.5f;
+                float by = y + (c->rows[r].h - PV_TASK_BOX) * 0.5f;
                 if (by < y) by = y;
                 pv_draw_checkbox(rt, pal, bx, by, PV_TASK_BOX, row->checked);
             }
         }
-        y += c->row_h[r];
+        y += c->rows[r].h;
     }
 }
 
@@ -734,7 +741,6 @@ void xie_pv_init(xie_preview *p, xie_editor *ed, IDWriteFactory *dw)
     p->ed = ed;
     p->dw = dw;
     p->content_w = ed && ed->layout_width > 0.0f ? ed->layout_width : 800.0f;
-    p->view_w = 800.0f;
     p->view_h = 600.0f;
     xie_display_init(&p->disp);
 }
@@ -752,13 +758,13 @@ void xie_pv_free(xie_preview *p)
 void xie_pv_viewport(xie_preview *p, float w, float h)
 {
     if (!p) return;
-    p->view_w = w > 0.0f ? w : 800.0f;
     p->view_h = h > 0.0f ? h : 600.0f;
     float content = w > 0.0f ? w : 800.0f;
     if (content != p->content_w) {
         p->content_w = content;
+        /* Width invalidates layouts and heights, not the display model: the
+         * model stays unbuilt while the preview is hidden (ADR-0012). */
         pv_invalidate_all(p);
-        pv_ensure(p);
         pv_tops(p);
         pv_clamp(p);
     }
@@ -768,7 +774,7 @@ void xie_pv_paint(xie_preview *p, ID2D1RenderTarget *rt, const xie_palette *pal,
 {
     if (!p || !rt || !pal) return;
     xie_pv_prepare(p);
-    if (p->disp.count == 0) return;
+    if (p->disp.count == 0 || !p->top || p->top_cap <= p->disp.count) return;
 
     size_t first = 0, last = 0;
     pv_range(p, &first, &last);
@@ -793,6 +799,7 @@ void xie_pv_key(xie_preview *p, UINT vk, int ctrl, int shift)
     if (!p) return;
     pv_ensure(p);
     pv_tops(p);
+    if (p->disp.count == 0 || !p->top || p->top_cap <= p->disp.count) return;
     float lh = pv_line_h(p);
     float page = p->view_h - 2.0f * lh;
     if (page < lh) page = lh;
@@ -837,7 +844,7 @@ void xie_pv_set_view_anchor(xie_preview *p, size_t block_index, float frac)
     if (!p) return;
     pv_ensure(p);
     pv_tops(p);
-    if (p->disp.count == 0) return;
+    if (p->disp.count == 0 || !p->top || p->top_cap <= p->disp.count) return;
     if (block_index >= p->disp.count) block_index = p->disp.count - 1;
     if (frac < 0.0f) frac = 0.0f;
     if (frac > 1.0f) frac = 1.0f;
@@ -858,7 +865,7 @@ float xie_pv_block_top(xie_preview *p, size_t index)
     if (!p) return 0.0f;
     pv_ensure(p);
     if (index >= p->disp.count) return 0.0f;
-    if (pv_measure_block(p, index) == 0) {
+    if (pv_measure_block(p, index) == 0 && p->top && p->top_cap > p->disp.count) {
         pv_tops(p);
         return p->top[index];
     }
@@ -882,7 +889,7 @@ float xie_pv_row_font_size(xie_preview *p, size_t block, size_t row)
     if (pv_measure_block(p, block) != 0) return 0.0f;
     const struct xie_pv_block *c = &p->cache[block];
     if (row >= c->nrows) return 0.0f;
-    size_t idx = c->row_first[row];
+    size_t idx = c->rows[row].first;
     if (idx >= c->nlays) return 0.0f;
     float size = 0.0f;
     if (FAILED(IDWriteTextLayout_GetFontSize(c->lays[idx], 0, &size, NULL))) return 0.0f;

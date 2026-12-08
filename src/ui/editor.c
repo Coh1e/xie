@@ -612,6 +612,17 @@ void xie_ed_viewport(xie_editor *e, float w, float h)
     }
 }
 
+/* Keep the scroll inside [0, content height - viewport height]. Three callers
+ * (caret follow, wheel, block anchor) need exactly this. */
+static void ed_clamp_scroll(xie_editor *e)
+{
+    float total = (float)xie_ed_visual_before(e, e->nlines) * e->line_h;
+    float max_scroll = total - e->view_h;
+    if (max_scroll < 0.0f) max_scroll = 0.0f;
+    if (e->scroll > max_scroll) e->scroll = max_scroll;
+    if (e->scroll < 0.0f) e->scroll = 0.0f;
+}
+
 /* The viewport top as (block index, fraction into that block's height). The
  * preview keeps the same pair, so a toggle copies one to the other (ADR-0012).
  * Unmeasured wrapped lines contribute estimates, but both views use the same
@@ -653,12 +664,7 @@ void xie_ed_set_view_anchor(xie_editor *e, size_t block_index, float frac)
     float top = ed_line_top(e, b->first_line);
     float bottom = ed_line_top(e, b->last_line + 1);
     e->scroll = top + (bottom - top) * frac;
-
-    float total = (float)xie_ed_visual_before(e, e->nlines) * e->line_h;
-    float max_scroll = total - e->view_h;
-    if (max_scroll < 0.0f) max_scroll = 0.0f;
-    if (e->scroll > max_scroll) e->scroll = max_scroll;
-    if (e->scroll < 0.0f) e->scroll = 0.0f;
+    ed_clamp_scroll(e);
 }
 
 IDWriteTextFormat *xie_ed_format(const xie_editor *e, xie_text_style style)
@@ -753,11 +759,7 @@ static void ed_ensure_caret_visible(xie_editor *e)
     if (y < e->scroll) e->scroll = y;
     if (y + h > e->scroll + e->view_h) e->scroll = y + h - e->view_h;
 
-    float total = (float)xie_ed_visual_before(e, e->nlines) * e->line_h;
-    float max_scroll = total - e->view_h;
-    if (max_scroll < 0.0f) max_scroll = 0.0f;
-    if (e->scroll > max_scroll) e->scroll = max_scroll;
-    if (e->scroll < 0.0f) e->scroll = 0.0f;
+    ed_clamp_scroll(e);
 }
 
 static void ed_set_caret(xie_editor *e, size_t pos, int extend)
@@ -1161,12 +1163,7 @@ void xie_ed_click(xie_editor *e, float x, float y, float ox, float oy, int exten
 void xie_ed_wheel(xie_editor *e, float dy)
 {
     e->scroll -= dy * e->line_h * 1.6f;
-
-    float total = (float)xie_ed_visual_before(e, e->nlines) * e->line_h;
-    float max_scroll = total - e->view_h;
-    if (max_scroll < 0.0f) max_scroll = 0.0f;
-    if (e->scroll > max_scroll) e->scroll = max_scroll;
-    if (e->scroll < 0.0f) e->scroll = 0.0f;
+    ed_clamp_scroll(e);
 }
 
 void xie_ed_blink(xie_editor *e)

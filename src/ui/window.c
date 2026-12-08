@@ -1760,6 +1760,8 @@ static int xie_smoke_window_keys(void)
     SetKeyboardState(keys);
     SendMessageW(hwnd, WM_KEYDOWN, 'E', 0);
     if (!g.preview_on) rc = 10;
+    size_t models_built = g.pv.model_builds;
+    if (models_built == 0) rc = 15; /* the first toggle must build the model */
 
     size_t before_len = g.ed.buf.len;
     SendMessageW(hwnd, WM_CHAR, 'x', 1);
@@ -1771,6 +1773,13 @@ static int xie_smoke_window_keys(void)
     SendMessageW(hwnd, WM_KEYDOWN, 'E', 0);
     if (g.preview_on) rc = 13;
     if (!(g.ed.scroll > 0.0f)) rc = 14;
+
+    /* Toggling with unchanged text reuses the display model: a second Ctrl+E
+     * must not rebuild it (the toggle stays one frame). */
+    SendMessageW(hwnd, WM_KEYDOWN, 'E', 0);
+    SendMessageW(hwnd, WM_KEYDOWN, 'E', 0);
+    if (g.preview_on) rc = 16;
+    if (g.pv.model_builds != models_built) rc = 17;
 
     memset(keys, 0, sizeof(keys));
     SetKeyboardState(keys);
@@ -2295,7 +2304,7 @@ static int xie_smoke_preview(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     /* One display block per source block: the anchor index means the same
      * block on both sides. */
     size_t nblocks = xie_ed_block_count(&ed);
-    if (nblocks < 13) rc = 3;
+    if (nblocks != 13) rc = 3;
     if (xie_pv_block_count(&pv) != nblocks) rc = 4;
 
     /* Heading rows are laid out in a larger font than body rows. */
@@ -2397,6 +2406,42 @@ static int xie_smoke_preview(IDWriteFactory *dw, IDWriteTextFormat *fmt)
         if (!blk || blk->nrows != 1 || !blk->rows[0].text ||
             strstr(blk->rows[0].text, "Xbody") == NULL)
             rc = 18;
+    }
+
+    /* Anchor stability across measurement: in a document taller than the
+     * viewport the blocks below are estimates until the frame measures them.
+     * The block at the top must stay the same block after that measurement. */
+    if (rc == 0) {
+        char longdoc[1400];
+        size_t n = 0;
+        for (int i = 0; i < 40 && n + 32 < sizeof(longdoc); i++) {
+            int wrote = snprintf(longdoc + n, sizeof(longdoc) - n, "paragraph %d\n\n", i);
+            if (wrote <= 0) break;
+            n += (size_t)wrote;
+        }
+        xie_ed_set_text(&ed, longdoc, n);
+        xie_ed_viewport(&ed, (float)W - ox * 2.0f, 150.0f);
+        xie_pv_viewport(&pv, (float)W - ox * 2.0f, 150.0f);
+
+        ed.scroll = 400.0f;
+        size_t bi = 0, bi2 = 0, bi3 = 0;
+        float frac = 0.0f, frac2 = 0.0f, frac3 = 0.0f;
+        xie_ed_view_anchor(&ed, &bi, &frac);
+        xie_pv_set_view_anchor(&pv, bi, frac);
+
+        ID2D1RenderTarget_BeginDraw(off.rt);
+        ID2D1RenderTarget_Clear(off.rt, &k_bg);
+        xie_pv_paint(&pv, off.rt, &pal, ox, oy);
+        ID2D1RenderTarget_EndDraw(off.rt, NULL, NULL);
+
+        xie_pv_view_anchor(&pv, &bi2, &frac2);
+        if (bi2 != bi) rc = 19;
+        float delta = frac2 - frac;
+        if (delta < -0.05f || delta > 0.05f) rc = 20;
+
+        xie_ed_set_view_anchor(&ed, bi2, frac2);
+        xie_ed_view_anchor(&ed, &bi3, &frac3);
+        if (bi3 != bi) rc = 21;
     }
 
     xie_pv_free(&pv);
@@ -2865,6 +2910,14 @@ static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     double best = 1e9, t_read = 0, t_decode = 0, t_install = 0, t_frame = 0;
     double pv_frame = 1e9, pv_update = 1e9;
     size_t nlines = 0;
+
+    /* The preview columns time a real frame, not just layout: a WIC target gets
+     * the same xie_pv_paint calls the window makes. */
+    offscreen off;
+    xie_palette pv_pal;
+    int have_off = app_offscreen_new(900, 620, &off) == 0;
+    if (have_off) app_make_palette(off.rt, &pv_pal);
+
     for (int run = 0; run < 3; run++) {
         double t0 = open_now_ms();
 
@@ -2897,24 +2950,38 @@ static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt)
         double t4 = open_now_ms();
 
         /* Ctrl+E first frame: build the display model, measure the blocks on
-         * screen. The block table is already built, as it is after any source
-         * paint. */
+         * screen, draw them. The block table is already built, as it is after
+         * any source paint. */
         xie_preview pv;
         xie_pv_init(&pv, &ed, dw);
         xie_pv_viewport(&pv, 900.0f, 600.0f);
         double t5 = open_now_ms();
-        xie_pv_prepare(&pv);
+        if (have_off) {
+            ID2D1RenderTarget_BeginDraw(off.rt);
+            ID2D1RenderTarget_Clear(off.rt, &k_bg);
+            xie_pv_paint(&pv, off.rt, &pv_pal, XIE_TEXT_X, XIE_TEXT_Y);
+            ID2D1RenderTarget_EndDraw(off.rt, NULL, NULL);
+        } else {
+            xie_pv_prepare(&pv);
+        }
         double t6 = open_now_ms();
 
         /* One edit near the top, then the next preview frame: the block table
-         * is rebuilt and the edited block re-laid out. This is the acceptance
-         * "change one line, the block updates within one frame". */
+         * is rebuilt, the edited block re-laid out, and one paint draws it.
+         * This is the acceptance "change one line, one frame". */
         size_t edit_start = 0, edit_len = 0;
         xie_ed_line_span(&ed, 2, &edit_start, &edit_len);
         ed.caret = ed.anchor = edit_start;
         xie_ed_char(&ed, L'x');
         double t7 = open_now_ms();
-        xie_pv_prepare(&pv);
+        if (have_off) {
+            ID2D1RenderTarget_BeginDraw(off.rt);
+            ID2D1RenderTarget_Clear(off.rt, &k_bg);
+            xie_pv_paint(&pv, off.rt, &pv_pal, XIE_TEXT_X, XIE_TEXT_Y);
+            ID2D1RenderTarget_EndDraw(off.rt, NULL, NULL);
+        } else {
+            xie_pv_prepare(&pv);
+        }
         double t8 = open_now_ms();
         xie_pv_free(&pv);
 
@@ -2936,6 +3003,11 @@ static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     }
 
     DeleteFileW(path);
+
+    if (have_off) {
+        app_release_palette(&pv_pal);
+        app_offscreen_free(&off);
+    }
 
     if (best < 1e8) {
         fprintf(f, "\n%8s %11s %11s %11s %11s %11s %11s %11s %11s\n", "file", "open_ms", "read",

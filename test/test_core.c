@@ -217,11 +217,21 @@ static void test_row_markers(void)
     CHECK(xie_fence_close("```   ", 6, '`') == 1, "a fence closes with trailing spaces");
     CHECK(xie_fence_close("```c", 4, '`') == 0, "a fence with an info string does not close");
     CHECK(xie_fence_close("~~~", 3, '`') == 0, "a fence closes only on its own marker");
+
+    /* Indentation is one shared rule: columns for the scanner, the content
+     * byte offset for the display model. */
+    size_t content = 999;
+    CHECK(xie_indent_cols("   x", 4, &content) == 3, "three spaces are three columns");
+    CHECK(content == 3, "content starts after the three spaces");
+    CHECK(xie_indent_cols("\tx", 2, &content) == 4, "a tab counts four columns");
+    CHECK(content == 1, "a tab is one byte");
+    CHECK(xie_indent_cols("", 0, &content) == 0, "an empty line has no indent");
+    CHECK(content == 0, "an empty line has no content offset");
 }
 
 /* The display model is what the preview draws: one display block per source
  * block, source markers stripped, tables split into cells (ADR-0012). The
- * counts are checked because a preview block index doubles as a scroll anchor
+ * counts are checked because a preview block index doubles as a block anchor
  * for the source view. */
 static int row_text_is(const xie_display_row *r, const char *want)
 {
@@ -480,6 +490,17 @@ static void test_display_inline_runs(void)
     CHECK(r && row_text_is(r, "*x*"), "a code span keeps its asterisks");
     CHECK(row_run(r, XIE_RUN_EMPH) == NULL, "no emphasis inside a code span");
     CHECK(row_run(r, XIE_RUN_CODE) != NULL, "the span is a code run");
+
+    /* Flanking: a delimiter with a space on the inside is literal. "2 * 3 * 4"
+     * is arithmetic, not emphasis. */
+    static const char spaced[] = "2 * 3 * 4 and ** not bold **\n";
+    CHECK(xie_blocks_build(&blocks, spaced, sizeof(spaced) - 1) == 0, "spaced blocks");
+    CHECK(xie_display_build(&d, spaced, sizeof(spaced) - 1, &blocks) == 0, "spaced model");
+    b = xie_display_ready(&d, 0);
+    r = b ? &b->rows[0] : NULL;
+    CHECK(r && row_text_is(r, "2 * 3 * 4 and ** not bold **"), "spaced delimiters stay literal");
+    CHECK(row_run(r, XIE_RUN_EMPH) == NULL, "no emphasis on spaced asterisks");
+    CHECK(row_run(r, XIE_RUN_STRONG) == NULL, "no strong on spaced double asterisks");
 
     xie_display_free(&d);
     xie_blocks_free(&blocks);

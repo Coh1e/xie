@@ -61,16 +61,7 @@ static int line_is_blank(const line_view *l)
 
 static size_t indent_of(const line_view *l)
 {
-    size_t col = 0;
-    for (size_t i = l->begin; i < l->end; i++) {
-        if (l->s[i] == ' ')
-            col++;
-        else if (l->s[i] == '\t')
-            col += 4;
-        else
-            break;
-    }
-    return col;
+    return xie_indent_cols(l->s + l->begin, l->end - l->begin, NULL);
 }
 
 static size_t content_start(const line_view *l)
@@ -332,17 +323,25 @@ const xie_block *xie_block_at_line(const xie_blocks *b, size_t line)
 /* ------------------------------------------------------------- row markers */
 
 /* Skip up to three columns of indentation (a tab counts as four). Returns the
- * first content byte, or len when the indent is too deep; *cols gets the
- * column count. */
+ * first content byte; *cols gets the column count. */
 static size_t row_content_start(const char *t, size_t len, size_t *cols)
 {
+    return xie_indent_cols(t, len, cols);
+}
+
+size_t xie_indent_cols(const char *text, size_t len, size_t *content)
+{
     size_t i = 0, col = 0;
-    while (i < len && (t[i] == ' ' || t[i] == '\t')) {
-        col += t[i] == '\t' ? 4 : 1;
+    if (!text) {
+        if (content) *content = 0;
+        return 0;
+    }
+    while (i < len && (text[i] == ' ' || text[i] == '\t')) {
+        col += text[i] == '\t' ? 4 : 1;
         i++;
     }
-    if (cols) *cols = col;
-    return i;
+    if (content) *content = i;
+    return col;
 }
 
 int xie_heading_parse(const char *text, size_t len, size_t *start, size_t *end)

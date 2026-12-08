@@ -52,7 +52,7 @@ build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
   （当前 23.1.1），可用 `$env:CLANG_FORMAT` 指定。改配置或换版本时，先挑两三个代表文件
   `--dry-run` 看清差异，再全量 `format`。
 - `--smoke` 无可见窗口自检（窗口键位用隐藏窗口）；`--bench` 把分段耗时写到 `bench.txt`
-- `--shot out.png [--file <路径>] [--text <文本>] [--type <文本>] [--compose <文本>] [--select <a>,<b>] [--scroll <dips>]`
+- `--shot out.png [--file <路径>] [--text <文本>] [--type <文本>] [--compose <文本>] [--select <a>,<b>] [--scroll <dips>] [--preview]`
   —— 把一帧渲染成 PNG。**看界面用这个，不要让人去截图**；任意文档（`--file`）、组合串、选区、滚动都能拍。
   默认无选区。验收截图提交到 `docs/shots/`，issue 里引这个路径。
   例：`build\xie.exe --shot build\compose.png --text hello_world --select 6,11 --compose nihao`
@@ -61,7 +61,7 @@ build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
 
 ## 硬约束
 
-- **只写 C**，不引入 C++ 翻译单元（ADR-0002）。第三方库只允许 C ABI 或 vendor 源码，当前只有 `md4c`（尚未接入）。
+- **只写 C**，不引入 C++ 翻译单元（ADR-0002）。第三方库只允许 C ABI 或 vendor 源码；当前没有第三方依赖（md4c 没有引入，ADR-0012）。
 - **工具走 CMake target**（`cmake --build build --target <name>`），不新增 `.ps1` 脚本；
   `tools/check.ps1` 与 `commit.ps1` 是既有编排，不再往里加检查逻辑。
 - `src/core/` **不得 include `windows.h`** 或任何 COM 头（ADR-0003）。
