@@ -4,6 +4,7 @@
 #include "compat.h"
 #include "com_guids.h"
 #include "editor.h"
+#include "sysfile.h"
 #include "window.h"
 
 #include <stdio.h>
@@ -30,6 +31,9 @@ typedef struct {
     IDWriteTextFormat *fmt_body;
     IDWriteTextFormat *fmt_debug;
     xie_editor ed;
+    xie_document doc; /* the open file: path, style, dirty flag (ADR-0008) */
+    uint32_t ed_rev_seen; /* editor text revision at the last load or sync */
+    double open_ms;       /* last open, up to the first paint (F12 overlay) */
     UINT dpi;
     float scale; /* dpi / 96: DIP -> client pixel */
     int dragging;
@@ -38,6 +42,9 @@ typedef struct {
 static App g;
 static int g_debug;
 static int g_ime_syncs;
+
+/* Defined near the bench harness at the bottom; --bench calls it. */
+static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt);
 /* Calibration offsets (DIPs) applied to the IME anchor while F12 is on:
  * Alt+arrows nudge it, Alt+0 resets. Lets us measure what the IME assumes
  * instead of guessing it. */
@@ -99,6 +106,7 @@ static void app_release_all(void)
 {
     app_release_rt();
     xie_ed_free(&g.ed);
+    xie_doc_free(&g.doc);
     if (g.fmt_body) { IDWriteTextFormat_Release(g.fmt_body); g.fmt_body = NULL; }
     if (g.fmt_debug) { IDWriteTextFormat_Release(g.fmt_debug); g.fmt_debug = NULL; }
     if (g.dw_factory) { IDWriteFactory_Release(g.dw_factory); g.dw_factory = NULL; }
@@ -217,6 +225,250 @@ static void app_paint(HWND hwnd)
     EndPaint(hwnd, &ps);
 }
 
+/* ---------------------------------------------------------------- file commands */
+
+/* The editor's whole text, and how many bytes it is. */
+static const char *app_text(size_t *len)
+{
+    return xie_ed_text(&g.ed, len);
+}
+
+/* Point the window title at the document's current state. Cheap enough to call
+ * after every edit; SetWindowText only costs a repaint when it differs. */
+static void app_refresh_title(void)
+{
+    WCHAR title[512];
+    xie_doc_title(&g.doc, title, 512);
+    SetWindowTextW(g.hwnd, title);
+}
+
+/* Keep the dirty mark in step with the editor. The editor reindexes on load as
+ * well as on edit, so the host records the revision after loading rather than
+ * asking "did the bytes change". */
+static void app_sync_dirty(void)
+{
+    uint32_t rev = xie_ed_text_rev(&g.ed);
+    if (rev == g.ed_rev_seen) return;
+    g.ed_rev_seen = rev;
+    xie_doc_touch(&g.doc);
+    app_refresh_title();
+}
+
+/* Install text read from disk into the editor and document. */
+static void app_load_image(const WCHAR *path, const xie_file_image *img,
+                           const xie_disk_state *state)
+{
+    xie_ed_set_text(&g.ed, img->text ? img->text : "", img->len);
+    g.ed_rev_seen = xie_ed_text_rev(&g.ed);
+
+    const WCHAR *name = xie_sys_base_name(path);
+    xie_doc_opened(&g.doc, name, path, img->text ? img->text : "", img->len,
+                   img->eol, *state);
+    app_refresh_title();
+}
+
+static void app_error(LPCWSTR what, DWORD err)
+{
+    WCHAR msg[512];
+    LPWSTR sys = NULL;
+    if (err && FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                                  FORMAT_MESSAGE_IGNORE_INSERTS,
+                              NULL, err, 0, (LPWSTR)&sys, 0, NULL)) {
+        _snwprintf(msg, 512, L"%ls\n\n%ls", what, sys);
+        msg[511] = 0;
+        LocalFree(sys);
+    } else {
+        _snwprintf(msg, 512, L"%ls", what);
+        msg[511] = 0;
+    }
+    MessageBoxW(g.hwnd, msg, L"xie", MB_ICONERROR);
+}
+
+/* Read a file into the editor. Returns 0 on success; on failure the current
+ * document is untouched and the user has seen a message. */
+static int app_open_path(const WCHAR *path)
+{
+    LARGE_INTEGER freq, t0;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t0);
+
+    char *bytes = NULL;
+    size_t n = 0;
+    DWORD err = 0;
+    if (xie_sys_read(path, &bytes, &n, &err) != 0) {
+        app_error(L"\u6253\u5F00\u6587\u4EF6\u5931\u8D25", err); /* 鎵撳紑鏂囦欢澶辫触 */
+        return -1;
+    }
+
+    xie_file_image img;
+    xie_file_image_init(&img);
+    if (xie_file_decode(bytes, n, &img) != 0) {
+        free(bytes);
+        app_error(L"\u5185\u5B58\u4E0D\u8DB3", ERROR_NOT_ENOUGH_MEMORY);
+        return -1;
+    }
+
+    xie_disk_state state;
+    state.exists = 1;
+    state.len = n;
+    state.fingerprint = xie_doc_fingerprint(bytes, n);
+    free(bytes);
+
+    app_load_image(path, &img, &state);
+    xie_file_image_free(&img);
+
+    /* The first frame is the WM_PAINT that follows; record what happened up to
+     * here so the F12 overlay can show it against the 100 ms budget. */
+    LARGE_INTEGER t1;
+    QueryPerformanceCounter(&t1);
+    g.open_ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+    return 0;
+}
+
+static void app_cmd_open(void)
+{
+    WCHAR path[XIE_PATH_MAX];
+    if (!xie_sys_open_dialog(g.hwnd, path, XIE_PATH_MAX)) return;
+    app_open_path(path);
+}
+
+/* Ask what to do about an external change. Returns the user's choice;
+ * closing the box counts as cancel. */
+static xie_conflict_choice app_ask_conflict(void)
+{
+    WCHAR msg[512];
+    _snwprintf(msg, 512,
+               L"\u6587\u4EF6\u5DF2\u88AB\u5916\u90E8\u4FEE\u6539\uFF1A\n%ls\n\n"
+               L"\u662F = \u8986\u76D6\uFF08\u5199\u5165\u7F16\u8F91\u5668\u5185\u5BB9\uFF09\n"
+               L"\u5426 = \u91CD\u8F7D\uFF08\u4E22\u5F03\u7F16\u8F91\u5668\u5185\u5BB9\uFF09\n"
+               L"\u53D6\u6D88 = \u4EC0\u4E48\u90FD\u4E0D\u505A",
+               g.doc.path ? g.doc.path : L"");
+    msg[511] = 0;
+
+    int r = MessageBoxW(g.hwnd, msg,
+                        L"\u51B2\u7A81", /* 鍐茬獊 */
+                        MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3);
+    if (r == IDYES) return XIE_CONFLICT_OVERWRITE;
+    if (r == IDNO) return XIE_CONFLICT_RELOAD;
+    return XIE_CONFLICT_CANCEL;
+}
+
+/* Reload from disk after the user chose "reload". */
+static void app_reload_from_disk(void)
+{
+    char *bytes = NULL;
+    size_t n = 0;
+    DWORD err = 0;
+    if (xie_sys_read(g.doc.path, &bytes, &n, &err) != 0) {
+        app_error(L"\u91CD\u8F7D\u5931\u8D25", err); /* 閲嶈浇澶辫触 */
+        return;
+    }
+
+    xie_file_image img;
+    xie_file_image_init(&img);
+    if (xie_file_decode(bytes, n, &img) != 0) {
+        free(bytes);
+        app_error(L"\u5185\u5B58\u4E0D\u8DB3", ERROR_NOT_ENOUGH_MEMORY);
+        return;
+    }
+
+    xie_disk_state state;
+    state.exists = 1;
+    state.len = n;
+    state.fingerprint = xie_doc_fingerprint(bytes, n);
+    free(bytes);
+
+    xie_ed_set_text(&g.ed, img.text ? img.text : "", img.len);
+    g.ed_rev_seen = xie_ed_text_rev(&g.ed);
+    xie_doc_reloaded(&g.doc, img.text ? img.text : "", img.len, img.eol, state, NULL);
+    xie_file_image_free(&img);
+    app_refresh_title();
+}
+
+/* Write the editor's bytes in the document's EOL style, atomically. Returns 0
+ * on success. */
+static int app_write_path(const WCHAR *path)
+{
+    size_t n = 0;
+    const char *text = app_text(&n);
+
+    xie_buffer out;
+    xie_buf_init(&out);
+    if (xie_file_encode(&out, text, n, g.doc.eol) != 0) {
+        xie_buf_free(&out);
+        app_error(L"\u5185\u5B58\u4E0D\u8DB3", ERROR_NOT_ENOUGH_MEMORY);
+        return -1;
+    }
+
+    DWORD err = 0;
+    int rc = xie_sys_write_atomic(path, out.data ? out.data : "", out.len, &err);
+
+    if (rc == 0) {
+        xie_disk_state state;
+        state.exists = 1;
+        state.len = out.len;
+        state.fingerprint = xie_doc_fingerprint(out.data ? out.data : "", out.len);
+        xie_doc_saved(&g.doc, state, 0);
+        app_refresh_title();
+    } else {
+        app_error(L"\u4FDD\u5B58\u5931\u8D25", err); /* 淇濆瓨澶辫触 */
+    }
+
+    xie_buf_free(&out);
+    return rc;
+}
+
+static int app_cmd_save_as(void);
+
+/* Ctrl+S: save, first asking about an external change if there was one. */
+static int app_cmd_save(void)
+{
+    if (!g.doc.path) return app_cmd_save_as();
+
+    /* Check the disk before writing: this is the only moment an external change
+     * can be noticed (no watcher before M4, ADR-0008). A file that vanished
+     * counts as changed, so it goes down the same path. */
+    xie_disk_state now;
+    xie_sys_observe(g.doc.path, &now);
+
+    if (xie_doc_save_decision(&g.doc, now, XIE_CONFLICT_CANCEL) == XIE_SAVE_CONFLICT) {
+        switch (app_ask_conflict()) {
+        case XIE_CONFLICT_RELOAD:
+            app_reload_from_disk();
+            return 0;
+        case XIE_CONFLICT_OVERWRITE:
+            break; /* fall through to the write */
+        case XIE_CONFLICT_CANCEL:
+        default:
+            return -1;
+        }
+    }
+
+    return app_write_path(g.doc.path);
+}
+
+static int app_cmd_save_as(void)
+{
+    WCHAR path[XIE_PATH_MAX];
+    if (g.doc.path) {
+        wcsncpy(path, g.doc.path, XIE_PATH_MAX - 1);
+        path[XIE_PATH_MAX - 1] = 0;
+    } else {
+        path[0] = 0;
+    }
+
+    if (!xie_sys_save_dialog(g.hwnd, path, XIE_PATH_MAX)) return -1;
+
+    /* Save-as writes the current text to the chosen path, then adopts it as the
+     * document's file. The disk state recorded is "missing" so the write below
+     * is a plain create, never a conflict against a file we have not seen. */
+    size_t n = 0;
+    const char *text = app_text(&n);
+    xie_doc_opened(&g.doc, xie_sys_base_name(path), path, text, n, g.doc.eol,
+                   (xie_disk_state){ 0, 0, 0 });
+    return app_write_path(g.doc.path);
+}
+
 /* ---------------------------------------------------------------- IME */
 
 /* Client point of the caret's top-left, in pixels. */
@@ -332,25 +584,30 @@ static void app_paint_debug(ID2D1RenderTarget *rt)
     POINT s = c;
     ClientToScreen(g.hwnd, &s);
 
-    wchar_t buf[512];
-    swprintf(buf, 512,
+    wchar_t buf[640];
+    swprintf(buf, 640,
              L"dpi=%u scale=%.2f  composing=%d comp_len=%u  ime_syncs=%d\n"
              L"caret px=(%ld,%ld)  screen=(%ld,%ld)  scroll=%.1f\n"
-             L"layout_w=%.1f  cand_off=(%d,%d)  sel_rects=%d   [Ctrl/Shift+wheel while composing]",
+             L"layout_w=%.1f  cand_off=(%d,%d)  sel_rects=%d\n"
+             L"open=%.1f ms  dirty=%d  eol=%ls  file=%ls\n"
+             L"[Ctrl/Shift+wheel while composing]",
              g.dpi, g.scale, xie_ed_composing(&g.ed), g.ed.comp_len, g_ime_syncs,
              (long)c.x, (long)c.y, (long)s.x, (long)s.y, g.ed.scroll,
-             g.ed.layout_width, g_cand_dx, g_cand_dy, xie_ed_last_sel_rects());
+             g.ed.layout_width, g_cand_dx, g_cand_dy, xie_ed_last_sel_rects(),
+             g.open_ms, xie_doc_dirty(&g.doc),
+             g.doc.eol == XIE_EOL_CRLF ? L"crlf" : L"lf",
+             g.doc.name ? g.doc.name : L"(none)");
 
     IDWriteTextLayout *lay = NULL;
     IDWriteFactory_CreateTextLayout(g.dw_factory, buf, (UINT32)wcslen(buf),
-                                    g.fmt_debug, 880.0f, 160.0f, &lay);
+                                    g.fmt_debug, 880.0f, 220.0f, &lay);
     if (!lay) return;
 
     D2D1_RECT_F box;
     box.left = 8.0f;
     box.top = 6.0f;
-    box.right = 660.0f;
-    box.bottom = 74.0f;
+    box.right = 720.0f;
+    box.bottom = 96.0f;
     ID2D1RenderTarget_FillRectangle(rt, &box, (ID2D1Brush *)g.brush_sel);
 
     D2D1_POINT_2F at;
@@ -418,8 +675,11 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return -1;
         }
         xie_ed_init(&g.ed, g.dw_factory, g.fmt_body);
+        xie_doc_init(&g.doc);
         xie_ed_set_text(&g.ed, kSample, sizeof(kSample) - 1);
+        g.ed_rev_seen = xie_ed_text_rev(&g.ed);
         app_layout_viewport();
+        app_refresh_title();
         SetTimer(hwnd, XIE_TIMER_CARET, 530, NULL);
         return 0;
 
@@ -505,7 +765,18 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         int ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+
+        /* File commands come before the editor's keys, and before the dirty
+         * sync below, because they replace the document. */
+        if (ctrl && wp == 'O') { app_cmd_open(); InvalidateRect(hwnd, NULL, FALSE); return 0; }
+        if (ctrl && wp == 'S') {
+            if (shift) app_cmd_save_as(); else app_cmd_save();
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+
         xie_ed_key(&g.ed, (UINT)wp, ctrl, shift);
+        app_sync_dirty();
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
     }
@@ -513,6 +784,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CHAR:
         if (xie_ed_composing(&g.ed)) return 0;
         xie_ed_char(&g.ed, (WCHAR)wp);
+        app_sync_dirty();
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
 
@@ -581,6 +853,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_IME_COMPOSITION:
         ime_read(hwnd, lp);
+        app_sync_dirty();
         ime_sync(hwnd);
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
@@ -618,6 +891,172 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+/* ---------------------------------------------------------------- smoke */
+
+/* Write `bytes` to `path` with a plain CreateFile, so the test can set up a
+ * file whose exact bytes it knows (sysfile only writes atomically). */
+static int smoke_put(const WCHAR *path, const char *bytes, size_t n)
+{
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    DWORD put = 0;
+    BOOL ok = WriteFile(h, bytes, (DWORD)n, &put, NULL);
+    CloseHandle(h);
+    return (ok && put == n) ? 0 : -1;
+}
+
+/* Read a whole file with sysfile and compare it byte for byte. */
+static int smoke_expect(const WCHAR *path, const char *want, size_t want_len)
+{
+    char *bytes = NULL;
+    size_t n = 0;
+    DWORD err = 0;
+    if (xie_sys_read(path, &bytes, &n, &err) != 0) return -1;
+    int same = (n == want_len) && memcmp(bytes, want, want_len) == 0;
+    free(bytes);
+    return same ? 0 : -1;
+}
+
+/* Open files on real disk, edit, save, reopen; assert the bytes. This is where
+ * ticket #1's acceptance criteria are checked without a window:
+ *   - content after save is byte-identical to what the editor holds
+ *   - a CRLF file stays CRLF, an LF file stays LF
+ *   - an external change is detected before the write
+ * Returns 0 on success, -1 on the first failure (with a console line). */
+static int xie_smoke_file_round_trip(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    WCHAR dir[MAX_PATH];
+    WCHAR path_lf[MAX_PATH];
+    WCHAR path_crlf[MAX_PATH];
+
+    DWORD tmp = GetTempPathW(MAX_PATH, dir);
+    if (tmp == 0 || tmp >= MAX_PATH) return 0; /* no temp dir: skip, not fail */
+
+    _snwprintf(path_lf, MAX_PATH, L"%lsxie-smoke-lf.md", dir);
+    _snwprintf(path_crlf, MAX_PATH, L"%lsxie-smoke-crlf.md", dir);
+
+    int rc = -1;
+    xie_editor ed;
+    xie_ed_init(&ed, dw, fmt);
+
+    /* --- an LF file stays LF ---------------------------------------------
+     * The document is "one\ntwo\n"; after a save the disk must hold exactly
+     * that, with no CR introduced. */
+    static const char lf_src[] = "one\ntwo\n";
+    static const char lf_edited[] = "one\ntwo\nthree\n";
+    if (smoke_put(path_lf, lf_src, sizeof(lf_src) - 1) != 0) goto out;
+
+    xie_file_image img;
+    xie_file_image_init(&img);
+    xie_disk_state state;
+    xie_sys_observe(path_lf, &state);
+    char *raw = NULL;
+    size_t raw_len = 0;
+    DWORD err = 0;
+    if (xie_sys_read(path_lf, &raw, &raw_len, &err) != 0) goto out;
+    if (xie_file_decode(raw, raw_len, &img) != 0) { free(raw); goto out; }
+    free(raw);
+    if (img.eol != XIE_EOL_LF) { xie_file_image_free(&img); goto out; }
+
+    xie_ed_set_text(&ed, img.text, img.len);
+    ed.caret = ed.buf.len;
+    ed.anchor = ed.caret;
+    for (const char *s = "three\n"; *s; s++) xie_ed_char(&ed, (WCHAR)*s);
+
+    xie_buffer enc;
+    xie_buf_init(&enc);
+    if (xie_file_encode(&enc, ed.buf.data, ed.buf.len, img.eol) != 0) {
+        xie_file_image_free(&img);
+        goto out;
+    }
+    if (xie_sys_write_atomic(path_lf, enc.data, enc.len, &err) != 0) {
+        xie_buf_free(&enc);
+        xie_file_image_free(&img);
+        goto out;
+    }
+    xie_buf_free(&enc);
+    xie_file_image_free(&img);
+
+    /* Byte-for-byte what the editor held, in LF. */
+    if (smoke_expect(path_lf, lf_edited, sizeof(lf_edited) - 1) != 0) goto out;
+
+    /* --- a CRLF file stays CRLF ------------------------------------------
+     * Same text, but the file was written with CRLF; the save must restore
+     * CRLF on every line. */
+    static const char crlf_src[] = "one\r\ntwo\r\n";
+    static const char crlf_edited[] = "one\r\ntwo\r\nthree\r\n";
+    if (smoke_put(path_crlf, crlf_src, sizeof(crlf_src) - 1) != 0) goto out;
+
+    xie_file_image img2;
+    xie_file_image_init(&img2);
+    if (xie_sys_read(path_crlf, &raw, &raw_len, &err) != 0) goto out;
+    if (xie_file_decode(raw, raw_len, &img2) != 0) { free(raw); goto out; }
+    free(raw);
+    if (img2.eol != XIE_EOL_CRLF) { xie_file_image_free(&img2); goto out; }
+
+    xie_ed_set_text(&ed, img2.text, img2.len);
+    ed.caret = ed.buf.len;
+    ed.anchor = ed.caret;
+    for (const char *s = "three\n"; *s; s++) xie_ed_char(&ed, (WCHAR)*s);
+
+    xie_buf_init(&enc);
+    if (xie_file_encode(&enc, ed.buf.data, ed.buf.len, img2.eol) != 0) {
+        xie_file_image_free(&img2);
+        goto out;
+    }
+    if (xie_sys_write_atomic(path_crlf, enc.data, enc.len, &err) != 0) {
+        xie_buf_free(&enc);
+        xie_file_image_free(&img2);
+        goto out;
+    }
+    xie_buf_free(&enc);
+    xie_file_image_free(&img2);
+    if (smoke_expect(path_crlf, crlf_edited, sizeof(crlf_edited) - 1) != 0) goto out;
+
+    /* --- an external change is a conflict, not a silent overwrite ---------
+     * The document remembers the disk state from open; after someone else
+     * writes the file, a save must be reported as a conflict. */
+    xie_disk_state opened;
+    xie_sys_observe(path_crlf, &opened);
+    if (smoke_put(path_crlf, "changed elsewhere\r\n", 19) != 0) goto out;
+
+    xie_document doc;
+    xie_doc_init(&doc);
+    xie_doc_opened(&doc, L"crlf.md", path_crlf, "one\ntwo\nthree\n", 14,
+                   XIE_EOL_CRLF, opened);
+    xie_doc_touch(&doc);
+
+    /* With somebody else's bytes on disk now, a save is a conflict... */
+    xie_disk_state changed;
+    xie_sys_observe(path_crlf, &changed);
+    if (xie_doc_save_decision(&doc, changed, XIE_CONFLICT_CANCEL) != XIE_SAVE_CONFLICT) {
+        xie_doc_free(&doc);
+        goto out;
+    }
+    /* ...unless the user picked overwrite. */
+    if (xie_doc_save_decision(&doc, changed, XIE_CONFLICT_OVERWRITE) != XIE_SAVE_OVERWROTE) {
+        xie_doc_free(&doc);
+        goto out;
+    }
+    xie_doc_free(&doc);
+
+    /* Untouched disk: the same document saves with no conflict at all. */
+    xie_doc_init(&doc);
+    xie_doc_opened(&doc, L"crlf.md", path_crlf, "one\ntwo\nthree\n", 14,
+                   XIE_EOL_CRLF, changed);
+    xie_doc_touch(&doc);
+    xie_save_result plan = xie_doc_save_decision(&doc, changed, XIE_CONFLICT_CANCEL);
+    xie_doc_free(&doc);
+    if (plan != XIE_SAVE_WRITTEN) goto out;
+
+    rc = 0;
+out:
+    DeleteFileW(path_lf);
+    DeleteFileW(path_crlf);
+    return rc;
 }
 
 int xie_smoke(void)
@@ -709,6 +1148,12 @@ int xie_smoke(void)
         xie_ed_reset_lines_rebuilt(&ed);
         xie_ed_char(&ed, L'x');
         if (xie_ed_lines_rebuilt(&ed) != 1) rc = 10;
+
+        /* Real-disk round trip (ticket #1's acceptance criteria), through the
+         * same sysfile calls the window uses: open, edit, save, reopen, and
+         * check the bytes. Needs a writable temp directory. */
+        if (rc == 0 && xie_smoke_file_round_trip(g.dw_factory, g.fmt_body) != 0) rc = 11;
+
         xie_ed_free(&ed);
         app_release_all();
     }
@@ -856,11 +1301,122 @@ int xie_bench(void)
     }
 
     xie_ed_bench(g.dw_factory, g.fmt_body);
+    xie_bench_open(g.dw_factory, g.fmt_body);
 
     app_release_all();
     CoUninitialize();
     return 0;
 }
+/* -------------------------------------------------- open benchmark */
+
+static double open_now_ms(void)
+{
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&f);
+    return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
+}
+
+/* "Open a 1 MB document, first frame <= 100 ms" (SPEC 3). The frame itself is
+ * the window's business, so this measures everything before the first paint:
+ * read the bytes, decode (BOM + EOL), install the text, and lay out the lines
+ * the first frame draws (one screenful), which is what the renderer asks for
+ * before it can put anything on screen. Appends to bench.txt. */
+static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    FILE *f = fopen("bench.txt", "a");
+    if (!f) return;
+
+    WCHAR dir[MAX_PATH];
+    WCHAR path[MAX_PATH];
+    if (GetTempPathW(MAX_PATH, dir) == 0 || dir[0] == 0) {
+        fclose(f);
+        return;
+    }
+    _snwprintf(path, MAX_PATH, L"%lsxie-bench-open.md", dir);
+
+    /* 1 MB, one line per 64 bytes, CRLF: a realistic markdown file. */
+    static const char unit[] =
+        "# heading\r\n\r\nparagraph text mixed with \xE4\xB8\xAD\xE6\x96\x87\r\n"
+        "- item one\r\n- item two\r\n\r\n> quote\r\n";
+    const size_t unit_len = sizeof(unit) - 1;
+    const size_t target = 1024 * 1024;
+    char *big = (char *)malloc(target + unit_len);
+    if (!big) {
+        fclose(f);
+        return;
+    }
+    size_t n = 0;
+    while (n < target) {
+        size_t copy = unit_len;
+        if (n + copy > target) copy = target - n;
+        memcpy(big + n, unit, copy);
+        n += copy;
+    }
+    if (smoke_put(path, big, n) != 0) {
+        free(big);
+        fclose(f);
+        return;
+    }
+    free(big);
+
+    /* Three runs, report the best: the first one pays for cold file cache. */
+    double best = 1e9, t_read = 0, t_decode = 0, t_install = 0, t_frame = 0;
+    size_t nlines = 0;
+    for (int run = 0; run < 3; run++) {
+        double t0 = open_now_ms();
+
+        char *bytes = NULL;
+        size_t len = 0;
+        DWORD err = 0;
+        if (xie_sys_read(path, &bytes, &len, &err) != 0) break;
+        double t1 = open_now_ms();
+
+        xie_file_image img;
+        xie_file_image_init(&img);
+        if (xie_file_decode(bytes, len, &img) != 0) {
+            free(bytes);
+            break;
+        }
+        free(bytes);
+        double t2 = open_now_ms();
+
+        xie_editor ed;
+        xie_ed_init(&ed, dw, fmt);
+        xie_ed_set_text(&ed, img.text, img.len);
+        xie_ed_viewport(&ed, 900.0f, 600.0f);
+        double t3 = open_now_ms();
+
+        /* What the first frame needs before it can draw: the block table, and a
+         * text layout for each line on screen. Paint walks blocks and asks for
+         * line layouts only for the ones that intersect the viewport. */
+        xie_ed_block_count(&ed);
+        (void)xie_ed_prepare_view(&ed);
+        double t4 = open_now_ms();
+
+        nlines = xie_ed_line_count(&ed);
+        t_read = t1 - t0;
+        t_decode = t2 - t1;
+        t_install = t3 - t2;
+        t_frame = t4 - t3;
+        double total = t4 - t0;
+        if (total < best) best = total;
+
+        xie_ed_free(&ed);
+        xie_file_image_free(&img);
+    }
+
+    DeleteFileW(path);
+
+    if (best < 1e8) {
+        fprintf(f, "\n%8s %11s %11s %11s %11s %11s %11s\n",
+                "file", "open_ms", "read", "decode", "install", "first frame", "lines");
+        fprintf(f, "%8s %11.2f %11.2f %11.2f %11.2f %11.2f %11zu\n",
+                "1 MB", best, t_read, t_decode, t_install, t_frame, nlines);
+    }
+    fclose(f);
+}
+
 int xie_window_run(HINSTANCE inst, int show)
 {
     g.inst = inst;

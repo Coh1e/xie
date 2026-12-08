@@ -64,8 +64,18 @@ typedef struct {
 
 void xie_ed_init(xie_editor *e, IDWriteFactory *dw, IDWriteTextFormat *fmt);
 void xie_ed_free(xie_editor *e);
+
+/* Replace the text and reset the caret, selection and scroll: opening a file
+ * or reloading it. Bumps the text revision like an edit does, so the host must
+ * record the revision after loading (that is the point of xie_ed_text_rev). */
 void xie_ed_set_text(xie_editor *e, const char *utf8, size_t n);
+
 const char *xie_ed_text(const xie_editor *e, size_t *len);
+
+/* Bumps whenever the text is reindexed: on every edit, and on a load. The host
+ * records it after loading and compares later, so a load is not mistaken for
+ * an edit and the document is not marked dirty by opening it. */
+uint32_t xie_ed_text_rev(const xie_editor *e);
 
 void xie_ed_viewport(xie_editor *e, float w, float h);
 void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
@@ -110,6 +120,12 @@ const xie_block *xie_ed_block_at(xie_editor *e, size_t index);  /* test seam */
  * edit only re-lays out the block it touched. */
 size_t xie_ed_lines_rebuilt(const xie_editor *e);          /* test seam */
 void xie_ed_reset_lines_rebuilt(xie_editor *e);            /* test seam */
+
+/* Build everything the next paint needs for the current viewport: the block
+ * table and a text layout for each visible line. Returns how many line layouts
+ * it built. Used by --bench to time "open to first frame" without a window;
+ * paint does the same work lazily when the project asks. Test seam. */
+size_t xie_ed_prepare_view(xie_editor *e);
 
 /* Headless invariants check; returns 0 on success. Used by --smoke. */
 int xie_ed_selftest(void);

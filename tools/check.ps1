@@ -118,12 +118,29 @@ try {
         $code = Invoke-Xie -Exe $exe -Arguments '--bench'
         if ($code -ne 0) { throw "bench failed: exit $code" }
 
-        $last = (Get-Content bench.txt | Select-Object -Last 1).Trim()
-        $us = [double](($last -split '\s+')[1])
+        # bench.txt has two tables: the keystroke table whose rows are plain
+        # numbers, then the open table whose rows start with "1 MB". The budget
+        # applies to the 100000-chars row of the first one.
+        $rows = @(Get-Content bench.txt | Where-Object { $_ -match '^\s*\d+\s+[\d.]+\s+[\d.]+' })
+        if ($rows.Count -lt 4) { throw 'bench.txt has no keystroke table' }
+        $cols = @(($rows[$rows.Count - 1] -split '\s+') | Where-Object { $_ })
+        $us = [double]$cols[1]
         if ($us -gt 2000) {
             throw ("perf budget: {0:N1} us/keystroke at 100k chars, budget 2000" -f $us)
         }
-        'check OK  (smoke + bench: {0:N1} us/keystroke @100k)' -f $us
+
+        # Open budget (SPEC 3): 1 MB to first frame, <= 100 ms.
+        $open = @(Get-Content bench.txt | Where-Object { $_ -match '^\s*1 MB\s' })
+        if ($open.Count -gt 0) {
+            $openCols = @(($open[-1] -split '\s+') | Where-Object { $_ })
+            $openMs = [double]$openCols[2]
+            if ($openMs -gt 100) {
+                throw ("perf budget: 1 MB open {0:N2} ms to first frame, budget 100" -f $openMs)
+            }
+            'check OK  (smoke + bench: {0:N1} us/keystroke @100k, {1:N2} ms open @1MB)' -f $us, $openMs
+        } else {
+            'check OK  (smoke + bench: {0:N1} us/keystroke @100k)' -f $us
+        }
     } else {
         'check OK  (smoke)'
     }

@@ -41,17 +41,24 @@ build\xie.exe --smoke    # 无窗口自检：建 D2D/DWrite 设备并排版一�
 
 M1 进行中。已完成：设备创建、文本排版、窗口骨架、DPI 感知、按需重绘、光标、点选与拖动选区、
 方向键/Home/End/Ctrl+左右、Backspace/Delete、剪贴板（C/X/V）、中文输入法组合串内联绘制与候选框跟随、滚轮滚动、`F12` 调试覆盖层、`--smoke` 自检。
+打开/保存：`Ctrl+O` 打开、`Ctrl+S` 保存、`Ctrl+Shift+S` 另存为；UTF-8（BOM 读时剥掉）、
+原行尾风格写回、同目录临时文件 + `MoveFileEx` 原子替换、外部改动时弹「覆盖 / 重载 / 取消」、
+标题栏显示文件名并在未保存时带 ` *`（见 [ADR-0008](docs/adr/0008-file-open-save.md)）。
 
 **中文输入法已在真机验证通过**（候选框定位的坑与解法见 [ADR-0005](docs/adr/0005-ime-candidate-position.md)）。
 
-未做：打开/保存文件、撤销、Markdown 着色、滚动条。手工验收清单见 [test/manual-m1.md](test/manual-m1.md)。
+未做：撤销、Markdown 着色、滚动条、关闭窗口时的未保存提醒。手工验收清单见 [test/manual-m1.md](test/manual-m1.md)。
 
 ## 目录
 
 ```
 src/core/buffer.c       文本缓冲（纯 C，无 Windows 依赖）
+src/core/blocks.c       块扫描器（平铺全文的块表，ADR-0007）
+src/core/fileio.c       文件字节 ↔ 缓冲文本：BOM、行尾风格（纯 C，ADR-0008）
+src/core/document.c     当前文件：路径、脏标记、冲突判定、标题（纯 C）
 src/ui/editor.c         光标、选区、剪贴板、IME、UTF-8↔UTF-16、绘制
-src/ui/window.c         Win32 窗口、消息循环、IME 管道、D2D 资源
+src/ui/sysfile.c        文件对话框、读盘、原子写（Win32）
+src/ui/window.c         Win32 窗口、消息循环、IME 管道、D2D 资源、打开/保存命令
 src/app/main.c          入口、DPI 感知、--smoke 分派
 src/ui/com_guids.c      mingw 缺失的 IID 定义（见 ADR-0001）
 _probe/d2dtest.c        真机可行性探针（保留作证据）

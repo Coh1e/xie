@@ -324,6 +324,11 @@ const char *xie_ed_text(const xie_editor *e, size_t *len)
     return e->buf.data ? e->buf.data : "";
 }
 
+uint32_t xie_ed_text_rev(const xie_editor *e)
+{
+    return e->text_rev;
+}
+
 void xie_ed_viewport(xie_editor *e, float w, float h)
 {
     e->view_w = w;
@@ -523,22 +528,36 @@ static void ed_copy_selection(xie_editor *e, int cut)
 static void ed_paste(xie_editor *e)
 {
     if (!OpenClipboard(NULL)) return;
+
+    /* Copy the text out and close the clipboard before touching the document:
+     * the buffer edit below can allocate and reindex, and nothing should hold
+     * the clipboard open across that. */
+    char *utf8 = NULL;
+    size_t n = 0;
     HANDLE h = GetClipboardData(CF_UNICODETEXT);
     if (h) {
         const WCHAR *src = (const WCHAR *)GlobalLock(h);
         if (src) {
             size_t wn = wcslen(src);
             size_t cap = wn * 4 + 4;
-            char *utf8 = (char *)malloc(cap);
-            if (utf8) {
-                size_t n = utf16_to_utf8(src, wn, utf8, cap);
-                ed_replace_selection(e, utf8, n);
-                free(utf8);
-            }
+            utf8 = (char *)malloc(cap);
+            if (utf8) n = utf16_to_utf8(src, wn, utf8, cap);
             GlobalUnlock(h);
         }
     }
     CloseClipboard();
+    if (!utf8) return;
+
+    /* The clipboard's convention is CRLF and the buffer's is \n (ADR-0008).
+     * Folding here is what keeps a paste from putting a CR into the buffer and
+     * making the next save write \r\r\n. */
+    xie_buffer tmp;
+    xie_buf_init(&tmp);
+    xie_buf_set(&tmp, utf8, n);
+    xie_buf_normalize_eol(&tmp);
+    ed_replace_selection(e, tmp.data ? tmp.data : "", tmp.len);
+    xie_buf_free(&tmp);
+    free(utf8);
 }
 
 /* --------------------------------------------------------------------- keys */
@@ -792,6 +811,28 @@ size_t xie_ed_lines_rebuilt(const xie_editor *e)
 void xie_ed_reset_lines_rebuilt(xie_editor *e)
 {
     e->lines_rebuilt = 0;
+}
+
+size_t xie_ed_prepare_view(xie_editor *e)
+{
+    size_t before = e->lines_rebuilt;
+
+    size_t nblocks = xie_ed_block_count(e);
+    int first = (int)(e->scroll / e->line_h);
+    if (first < 0) first = 0;
+    int last = (int)((e->scroll + e->view_h) / e->line_h) + 1;
+
+    /* Same walk paint does: only blocks intersecting the viewport. */
+    size_t bi = 0;
+    while (bi < nblocks && (int)e->blocks.items[bi].last_line < first) bi++;
+    for (; bi < nblocks; bi++) {
+        const xie_block *blk = &e->blocks.items[bi];
+        if ((int)blk->first_line > last) break;
+        int hi = last < (int)blk->last_line ? last : (int)blk->last_line;
+        int lo = first > (int)blk->first_line ? first : (int)blk->first_line;
+        for (int li = lo; li <= hi; li++) line_layout(e, (size_t)li);
+    }
+    return e->lines_rebuilt - before;
 }
 
 void xie_ed_line_span(const xie_editor *e, size_t index, size_t *start, size_t *len)
