@@ -14,6 +14,7 @@ add_executable(xie WIN32
   src/core/buffer.c
   src/core/fileio.c
   src/core/document.c
+  src/core/undo.c
   src/ui/editor.c
   src/ui/sysfile.c
   src/ui/window.c
@@ -32,6 +33,7 @@ add_executable(test_core
   src/core/buffer.c
   src/core/fileio.c
   src/core/document.c
+  src/core/undo.c
 )
 target_include_directories(test_core PRIVATE src)
 target_compile_options(test_core PRIVATE -Wall -Wextra)

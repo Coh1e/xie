@@ -32,7 +32,6 @@ typedef struct {
     IDWriteTextFormat *fmt_debug;
     xie_editor ed;
     xie_document doc; /* the open file: path, style, dirty flag (ADR-0008) */
-    uint32_t ed_rev_seen; /* editor text revision at the last load or sync */
     double open_ms;       /* last open, up to the first paint (F12 overlay) */
     UINT dpi;
     float scale; /* dpi / 96: DIP -> client pixel */
@@ -236,15 +235,14 @@ static void app_refresh_title(void)
     SetWindowTextW(g.hwnd, title);
 }
 
-/* Keep the dirty mark in step with the editor. The editor reindexes on load as
- * well as on edit, so the host records the revision after loading rather than
- * asking "did the bytes change". */
+/* Keep the dirty mark in step with the editor. Dirty is not "an edit
+ * happened": it is "the history is away from its save point", so undoing back
+ * to the save point clears the mark even though nothing was written. */
 static void app_sync_dirty(void)
 {
-    uint32_t rev = xie_ed_text_rev(&g.ed);
-    if (rev == g.ed_rev_seen) return;
-    g.ed_rev_seen = rev;
-    xie_doc_touch(&g.doc);
+    int dirty = !xie_ed_clean(&g.ed);
+    if (dirty == xie_doc_dirty(&g.doc)) return;
+    xie_doc_set_dirty(&g.doc, dirty);
     app_refresh_title();
 }
 
@@ -253,7 +251,6 @@ static void app_load_image(const WCHAR *path, const xie_file_image *img,
                            const xie_disk_state *state)
 {
     xie_ed_set_text(&g.ed, img->text ? img->text : "", img->len);
-    g.ed_rev_seen = xie_ed_text_rev(&g.ed);
 
     const WCHAR *name = xie_sys_base_name(path);
     xie_doc_opened(&g.doc, name, path, img->text ? img->text : "", img->len,
@@ -371,11 +368,19 @@ static int app_reload_from_disk(void)
     }
 
     xie_ed_set_text(&g.ed, img.text ? img.text : "", img.len);
-    g.ed_rev_seen = xie_ed_text_rev(&g.ed);
     xie_doc_reloaded(&g.doc, img.text ? img.text : "", img.len, img.eol, state, NULL);
     xie_file_image_free(&img);
     app_refresh_title();
     return 0;
+}
+
+/* Record a successful write in the two places that must agree: the document's
+ * disk baseline (fingerprint, clean) and the undo history's save point. One
+ * call so Ctrl+S and save-as cannot update one and forget the other. */
+static void app_note_written(xie_document *doc, xie_editor *ed, xie_disk_state state)
+{
+    xie_doc_saved(doc, state, 0);
+    xie_ed_mark_saved(ed);
 }
 
 /* Write the editor's bytes in the document's EOL style, atomically. Returns 0
@@ -401,7 +406,7 @@ static int app_write_path(const WCHAR *path)
         state.exists = 1;
         state.len = out.len;
         state.fingerprint = xie_doc_fingerprint(out.data ? out.data : "", out.len);
-        xie_doc_saved(&g.doc, state, 0);
+        app_note_written(&g.doc, &g.ed, state);
         app_refresh_title();
     } else {
         app_error(L"\u4FDD\u5B58\u5931\u8D25", err); /* save failed */
@@ -577,16 +582,18 @@ static void app_paint_debug(ID2D1RenderTarget *rt)
     ClientToScreen(g.hwnd, &s);
 
     wchar_t buf[640];
+    size_t undoable = 0, redoable = 0;
+    xie_ed_undo_depth(&g.ed, &undoable, &redoable);
     swprintf(buf, 640,
              L"dpi=%u scale=%.2f  composing=%d comp_len=%u  ime_syncs=%d\n"
              L"caret px=(%ld,%ld)  screen=(%ld,%ld)  scroll=%.1f\n"
              L"layout_w=%.1f  cand_off=(%d,%d)  sel_rects=%d\n"
-             L"open=%.1f ms  dirty=%d  eol=%ls  file=%ls\n"
+             L"open=%.1f ms  dirty=%d  undo=%zu redo=%zu  eol=%ls  file=%ls\n"
              L"[Ctrl/Shift+wheel while composing]",
              g.dpi, g.scale, xie_ed_composing(&g.ed), g.ed.comp_len, g_ime_syncs,
              (long)c.x, (long)c.y, (long)s.x, (long)s.y, g.ed.scroll,
              g.ed.layout_width, g_cand_dx, g_cand_dy, xie_ed_last_sel_rects(),
-             g.open_ms, xie_doc_dirty(&g.doc),
+             g.open_ms, xie_doc_dirty(&g.doc), undoable, redoable,
              g.doc.eol == XIE_EOL_CRLF ? L"crlf" : L"lf",
              g.doc.name ? g.doc.name : L"(none)");
 
@@ -669,7 +676,6 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         xie_ed_init(&g.ed, g.dw_factory, g.fmt_body);
         xie_doc_init(&g.doc);
         xie_ed_set_text(&g.ed, kSample, sizeof(kSample) - 1);
-        g.ed_rev_seen = xie_ed_text_rev(&g.ed);
         app_layout_viewport();
         app_refresh_title();
         SetTimer(hwnd, XIE_TIMER_CARET, 530, NULL);
@@ -727,6 +733,9 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_KILLFOCUS:
+        /* Losing focus ends the current action: coming back and typing must
+         * not fold into the edit made before the switch. */
+        xie_ed_break_undo(&g.ed);
         g.ed.caret_on = 0;
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
@@ -763,6 +772,16 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (ctrl && wp == 'O') { app_cmd_open(); InvalidateRect(hwnd, NULL, FALSE); return 0; }
         if (ctrl && wp == 'S') {
             if (shift) app_cmd_save_as(); else app_cmd_save();
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+
+        /* Undo / redo. Ctrl+Shift+Z is the second redo binding most Windows
+         * editors accept, so both it and Ctrl+Y work. */
+        if (ctrl && (wp == 'Z' || wp == 'Y')) {
+            if (wp == 'Y' || shift) xie_ed_redo(&g.ed);
+            else xie_ed_undo(&g.ed);
+            app_sync_dirty();
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         }
@@ -1019,7 +1038,7 @@ static int xie_smoke_file_round_trip(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     xie_doc_init(&doc);
     xie_doc_opened(&doc, L"crlf.md", path_crlf, "one\ntwo\nthree\n", 14,
                    XIE_EOL_CRLF, opened);
-    xie_doc_touch(&doc);
+    xie_doc_set_dirty(&doc, 1);
 
     /* With somebody else's bytes on disk now, a save is a conflict... */
     xie_disk_state changed;
@@ -1039,7 +1058,7 @@ static int xie_smoke_file_round_trip(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     xie_doc_init(&doc);
     xie_doc_opened(&doc, L"crlf.md", path_crlf, "one\ntwo\nthree\n", 14,
                    XIE_EOL_CRLF, changed);
-    xie_doc_touch(&doc);
+    xie_doc_set_dirty(&doc, 1);
     xie_save_result plan = xie_doc_save_decision(&doc, changed, XIE_CONFLICT_CANCEL);
     xie_doc_free(&doc);
     if (plan != XIE_SAVE_WRITTEN) goto out;
@@ -1048,6 +1067,123 @@ static int xie_smoke_file_round_trip(IDWriteFactory *dw, IDWriteTextFormat *fmt)
 out:
     DeleteFileW(path_lf);
     DeleteFileW(path_crlf);
+    return rc;
+}
+
+/* Compare the editor's text with a literal. */
+static int ed_is(const xie_editor *ed, const char *want)
+{
+    size_t len = 0;
+    const char *text = xie_ed_text(ed, &len);
+    size_t n = strlen(want);
+    return len == n && (n == 0 || memcmp(text, want, n) == 0);
+}
+
+/* Undo / redo through the wired-up editor, for the acceptance criteria that are
+ * not the core's business: one undo for a typed run, the caret on the change
+ * boundary, the title's marker following the save point, and redo back to the
+ * newest state. Returns 0 on success; the value names the failed check. */
+static int xie_smoke_undo(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    int rc = 0;
+    xie_editor ed;
+    xie_ed_init(&ed, dw, fmt);
+
+    xie_document doc;
+    xie_doc_init(&doc);
+
+    static const char base[] = "hello world";
+    const size_t base_len = sizeof(base) - 1;
+    xie_doc_opened(&doc, L"undo.md", L"C:\\undo.md", base, base_len, XIE_EOL_LF,
+                   (xie_disk_state){1, base_len, xie_doc_fingerprint(base, base_len)});
+
+    /* Criterion 1 and 4: twenty characters in the middle are one action, and
+     * the caret comes back to where they were typed, not to the document
+     * start (which is why the run is not at the end). */
+    static const char run[] = "abcdefghijklmnopqrst";
+    xie_ed_set_text(&ed, base, base_len);
+    ed.caret = ed.anchor = 6;
+    for (size_t i = 0; i < sizeof(run) - 1; i++) xie_ed_char(&ed, (WCHAR)run[i]);
+    if (!ed_is(&ed, "hello abcdefghijklmnopqrstworld")) rc = 1;
+
+    size_t undoable = 0, redoable = 0;
+    xie_ed_undo_depth(&ed, &undoable, &redoable);
+    if (undoable != 1) rc = 2;
+
+    if (!xie_ed_undo(&ed)) rc = 3;
+    if (!ed_is(&ed, base)) rc = 4;
+    if (ed.caret != 6) rc = 5;
+
+    if (!xie_ed_redo(&ed)) rc = 6;
+    if (!ed_is(&ed, "hello abcdefghijklmnopqrstworld")) rc = 7;
+    if (ed.caret != 26) rc = 8;
+
+    /* Criteria 2 and 3: a save point, the title's marker on both sides of it,
+     * and redo walking back to the newest state. */
+    xie_ed_set_text(&ed, base, base_len);
+    ed.caret = ed.anchor = 6;
+    xie_ed_char(&ed, L'X');
+    xie_ed_char(&ed, L'Y');
+
+    /* What a successful Ctrl+S does: the disk now holds these bytes, which are
+     * the save point. */
+    xie_disk_state saved;
+    saved.exists = 1;
+    saved.len = ed.buf.len;
+    saved.fingerprint = xie_doc_fingerprint(ed.buf.data ? ed.buf.data : "", ed.buf.len);
+    app_note_written(&doc, &ed, saved);
+
+    ed.caret = ed.anchor = 8;
+    xie_ed_char(&ed, L'A');
+    xie_ed_char(&ed, L'B');
+
+    WCHAR title[512];
+    xie_doc_set_dirty(&doc, !xie_ed_clean(&ed));
+    xie_doc_title(&doc, title, 512);
+    if (!wcsstr(title, L" *")) rc = 9;
+
+    if (!xie_ed_undo(&ed)) rc = 10;
+    if (!ed_is(&ed, "hello XYworld")) rc = 11;
+    if (ed.caret != 8) rc = 12;
+    xie_doc_set_dirty(&doc, !xie_ed_clean(&ed));
+    xie_doc_title(&doc, title, 512);
+    if (xie_doc_dirty(&doc) || wcsstr(title, L" *")) rc = 13; /* at the save point */
+
+    if (!xie_ed_undo(&ed)) rc = 14;
+    if (!ed_is(&ed, base)) rc = 15;
+    xie_doc_set_dirty(&doc, !xie_ed_clean(&ed));
+    xie_doc_title(&doc, title, 512);
+    if (!wcsstr(title, L" *")) rc = 16; /* one step below the save point */
+
+    if (!xie_ed_redo(&ed) || !xie_ed_redo(&ed)) rc = 17;
+    if (!ed_is(&ed, "hello XYABworld")) rc = 18;
+    if (ed.caret != 10) rc = 19;
+    xie_doc_set_dirty(&doc, !xie_ed_clean(&ed));
+    xie_doc_title(&doc, title, 512);
+    if (!wcsstr(title, L" *")) rc = 20; /* ahead of the save point again */
+
+    /* Opening another file must not offer the previous history. */
+    xie_ed_set_text(&ed, "next", 4);
+    if (xie_ed_undo(&ed)) rc = 21;
+    if (!ed_is(&ed, "next")) rc = 22;
+
+    /* An IME commit is its own action: undo takes the committed word back and
+     * leaves the ASCII typed before it alone. */
+    static const WCHAR han[] = { 0x4E2D }; /* 中 */
+    xie_ed_set_text(&ed, "x", 1);
+    ed.caret = ed.anchor = 1;
+    xie_ed_char(&ed, L'y');
+    xie_ed_ime_result(&ed, han, 1);
+    if (!ed_is(&ed, "xy\xE4\xB8\xAD")) rc = 23;
+    if (!xie_ed_undo(&ed)) rc = 24;
+    if (!ed_is(&ed, "xy")) rc = 25;
+    if (ed.caret != 2) rc = 26;
+    if (!xie_ed_undo(&ed)) rc = 27;
+    if (!ed_is(&ed, "x")) rc = 28;
+
+    xie_doc_free(&doc);
+    xie_ed_free(&ed);
+    if (rc) printf("undo smoke: check %d failed\n", rc);
     return rc;
 }
 
@@ -1145,6 +1281,9 @@ int xie_smoke(void)
          * same sysfile calls the window uses: open, edit, save, reopen, and
          * check the bytes. Needs a writable temp directory. */
         if (rc == 0 && xie_smoke_file_round_trip(g.dw_factory, g.fmt_body) != 0) rc = 11;
+
+        /* Ticket #2's acceptance criteria that need the wired editor. */
+        if (rc == 0 && xie_smoke_undo(g.dw_factory, g.fmt_body) != 0) rc = 12;
 
         xie_ed_free(&ed);
         app_release_all();

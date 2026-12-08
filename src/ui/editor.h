@@ -1,4 +1,4 @@
-/* Editor: buffer + caret + selection + IME composition + drawing.
+/* Editor: buffer + caret + selection + IME composition + undo history + drawing.
  *
  * Layout is per line, not per document. A single IDWriteTextLayout for the
  * whole file forces DWrite to re-analyse every character on each keystroke
@@ -12,6 +12,7 @@
 #include "compat.h"
 #include "../core/blocks.h"
 #include "../core/buffer.h"
+#include "../core/undo.h"
 
 #include <stdint.h>
 
@@ -42,7 +43,7 @@ typedef struct {
     int blocks_stale;
     size_t lines_rebuilt; /* how many line layouts have been built */
 
-    uint32_t text_rev; /* bumps on every edit; layouts key off per-line hash */
+    xie_undo undo; /* reverse-patch history; the save point lives here */
     float layout_width;
 
     IDWriteTextFormat *fmt;
@@ -66,16 +67,31 @@ void xie_ed_init(xie_editor *e, IDWriteFactory *dw, IDWriteTextFormat *fmt);
 void xie_ed_free(xie_editor *e);
 
 /* Replace the text and reset the caret, selection and scroll: opening a file
- * or reloading it. Bumps the text revision like an edit does, so the host must
- * record the revision after loading (that is the point of xie_ed_text_rev). */
+ * or reloading it. The undo history starts over with it: another text has
+ * another history, and a freshly loaded document is clean. */
 void xie_ed_set_text(xie_editor *e, const char *utf8, size_t n);
 
 const char *xie_ed_text(const xie_editor *e, size_t *len);
 
-/* Bumps whenever the text is reindexed: on every edit, and on a load. The host
- * records it after loading and compares later, so a load is not mistaken for
- * an edit and the document is not marked dirty by opening it. */
-uint32_t xie_ed_text_rev(const xie_editor *e);
+/* Undo / redo one action. The caret lands on the change boundary, never at the
+ * document start. Returns 1 when the history moved, 0 when there was nothing
+ * to undo (or a composition is in progress: IME owns the caret then). */
+int xie_ed_undo(xie_editor *e);
+int xie_ed_redo(xie_editor *e);
+
+/* 1 when the text equals the save point, i.e. the last successful write or
+ * load. Undoing back to the save point makes the document clean again even
+ * though nothing was written, so the host derives the dirty flag from this. */
+int xie_ed_clean(const xie_editor *e);
+
+/* Mark the current position as the save point (a successful write). */
+void xie_ed_mark_saved(xie_editor *e);
+
+/* Force the next edit into a new action: focus loss and file switches. */
+void xie_ed_break_undo(xie_editor *e);
+
+/* Actions behind and ahead of the cursor (F12 overlay). */
+void xie_ed_undo_depth(const xie_editor *e, size_t *undoable, size_t *redoable);
 
 void xie_ed_viewport(xie_editor *e, float w, float h);
 void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,

@@ -4,6 +4,7 @@
 #include "core/buffer.h"
 #include "core/document.h"
 #include "core/fileio.h"
+#include "core/undo.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -542,7 +543,7 @@ static void doc_from_disk(xie_document *doc, const wchar_t *name, const fake_dis
 static void doc_edit(xie_document *doc, const char *s)
 {
     xie_buf_insert(&doc->buf, doc->buf.len, s, strlen(s));
-    xie_doc_touch(doc);
+    xie_doc_set_dirty(doc, 1);
 }
 
 static void test_doc_dirty(void)
@@ -678,6 +679,545 @@ static void test_doc_title(void)
     xie_doc_free(&empty);
 }
 
+/* ------------------------------------------------------------ undo */
+
+/* Drive the history the way the editor does: record the edit, then apply it to
+ * the buffer. The clock is an argument so the merge window is a test input. */
+static void undo_insert_n(xie_undo *u, xie_buffer *b, size_t pos, const char *s,
+                          size_t n, unsigned long long now_ms)
+{
+    xie_undo_record(u, pos, NULL, 0, s, n, now_ms);
+    xie_buf_insert(b, pos, s, n);
+}
+
+static void undo_insert(xie_undo *u, xie_buffer *b, size_t pos, const char *s,
+                        unsigned long long now_ms)
+{
+    undo_insert_n(u, b, pos, s, strlen(s), now_ms);
+}
+
+static void undo_delete(xie_undo *u, xie_buffer *b, size_t pos, size_t n,
+                        unsigned long long now_ms)
+{
+    xie_undo_record(u, pos, b->data + pos, n, NULL, 0, now_ms);
+    xie_buf_delete(b, pos, n);
+}
+
+static int buf_is(const xie_buffer *b, const char *s)
+{
+    size_t n = strlen(s);
+    return b->len == n && (n == 0 || memcmp(b->data, s, n) == 0);
+}
+
+static void test_undo_one_edit(void)
+{
+    xie_undo u;
+    xie_undo_init(&u);
+    xie_buffer b;
+    xie_buf_init(&b);
+
+    undo_insert(&u, &b, 0, "abc", 1000);
+    CHECK(buf_is(&b, "abc"), "the edit landed in the buffer");
+
+    size_t caret = 999;
+    CHECK(xie_undo_apply(&u, &b, 0, &caret) == 0, "an insert can be undone");
+    CHECK(buf_is(&b, ""), "undo removes the inserted bytes");
+    CHECK(caret == 0, "undo leaves the caret at the start of the change");
+    CHECK(xie_undo_apply(&u, &b, 0, &caret) == -1, "nothing left to undo");
+
+    CHECK(xie_undo_apply(&u, &b, 1, &caret) == 0, "the insert can be redone");
+    CHECK(buf_is(&b, "abc"), "redo restores the bytes");
+    CHECK(caret == 3, "redo leaves the caret at the end of the change");
+    CHECK(xie_undo_apply(&u, &b, 1, &caret) == -1, "nothing left to redo");
+
+    xie_buf_free(&b);
+    xie_undo_free(&u);
+}
+
+/* A run of keystrokes with no pause is one action (acceptance criterion 1), so
+ * one Ctrl+Z takes the whole word back. */
+static void test_undo_merge_typing(void)
+{
+    static const char typed[] = "abcdefghijklmnopqrst"; /* 20 characters */
+    xie_undo u;
+    xie_undo_init(&u);
+    xie_buffer b;
+    xie_buf_init(&b);
+
+    for (size_t i = 0; i < sizeof(typed) - 1; i++) {
+        undo_insert_n(&u, &b, b.len, typed + i, 1, 1000 + (unsigned long long)i * 30);
+    }
+    CHECK(buf_is(&b, typed), "twenty keystrokes landed");
+
+    size_t undoable = 0, redoable = 0;
+    xie_undo_depth(&u, &undoable, &redoable);
+    CHECK(undoable == 1, "twenty keystrokes within the window are one action");
+    CHECK(redoable == 0, "nothing to redo while typing forward");
+
+    size_t caret = 999;
+    CHECK(xie_undo_apply(&u, &b, 0, &caret) == 0, "one undo for the run");
+    CHECK(buf_is(&b, ""), "one undo returns to the start");
+    CHECK(caret == 0, "the caret lands at the start of the change");
+
+    xie_buf_free(&b);
+    xie_undo_free(&u);
+}
+
+static void test_undo_merge_window(void)
+{
+    xie_undo u;
+    xie_undo_init(&u);
+    xie_buffer b;
+    xie_buf_init(&b);
+
+    /* A pause longer than the window starts a new action. */
+    undo_insert(&u, &b, 0, "ab", 1000);
+    undo_insert(&u, &b, 2, "cd", 1000 + XIE_UNDO_MERGE_MS + 1);
+    size_t undoable = 0, redoable = 0;
+    xie_undo_depth(&u, &undoable, &redoable);
+    CHECK(undoable == 2, "a pause longer than the window splits the action");
+    CHECK(xie_undo_apply(&u, &b, 0, NULL) == 0, "undo the second run");
+    CHECK(buf_is(&b, "ab"), "the first run survives the split");
+    xie_buf_free(&b);
+    xie_undo_free(&u);
+
+    /* Exactly at the window is still the same action: the boundary is inclusive. */
+    xie_undo_init(&u);
+    xie_buf_init(&b);
+    undo_insert(&u, &b, 0, "ab", 1000);
+    undo_insert(&u, &b, 2, "cd", 1000 + XIE_UNDO_MERGE_MS);
+    xie_undo_depth(&u, &undoable, &redoable);
+    CHECK(undoable == 1, "the merge window is inclusive");
+    CHECK(xie_undo_apply(&u, &b, 0, NULL) == 0, "undo the merged run");
+    CHECK(buf_is(&b, ""), "an edit at the window edge merged");
+    xie_buf_free(&b);
+    xie_undo_free(&u);
+}
+
+/* A newline is its own action, and nothing merges across it: undo after Enter
+ * must not take the previous line with it. */
+static void test_undo_newline_splits(void)
+{
+    xie_undo u;
+    xie_undo_init(&u);
+    xie_buffer b;
+    xie_buf_init(&b);
+
+    undo_insert(&u, &b, 0, "ab", 1000);
+    undo_insert(&u, &b, 2, "\n", 1010);
+    undo_insert(&u, &b, 3, "cd", 1020);
+
+    size_t undoable = 0, redoable = 0;
+    xie_undo_depth(&u, &undoable, &redoable);
+    CHECK(undoable == 3, "text, Enter and text are three actions");
+
+    CHECK(xie_undo_apply(&u, &b, 0, NULL) == 0, "undo the text after Enter");
+    CHECK(buf_is(&b, "ab\n"), "the newline stays");
+    CHECK(xie_undo_apply(&u, &b, 0, NULL) == 0, "undo the newline");
+    CHECK(buf_is(&b, "ab"), "the line before Enter stays");
+    CHECK(xie_undo_apply(&u, &b, 0, NULL) == 0, "undo the first run");
+    CHECK(buf_is(&b, ""), "the first run goes last");
+
+    xie_buf_free(&b);
+    xie_undo_free(&u);
+}
+
+/* Deleting a newline is its own action too (backspace over the line break). */
+static void test_undo_deleting_newline_splits(void)
+{
+    xie_undo u;
+    xie_undo_init(&u);
+    xie_buffer b;
+    xie_buf_init(&b);
+
+    xie_buf_set(&b, "ab\n", 3);
+    undo_delete(&u, &b, 2, 1, 1000); /* the \n */
+    undo_delete(&u, &b, 1, 1, 1010); /* b */
+    size_t undoable = 0, redoable = 0;
+    xie_undo_depth(&u, &undoable, &redoable);
+    CHECK(undoable == 2, "backspacing a newline does not merge with text");
+    CHECK(buf_is(&b, "a"), "the deletes landed");
+
+    xie_buf_free(&b);
+    xie_undo_free(&u);
+}
+
+static void test_undo_break_splits(void)
+{
+    xie_undo u;
+    xie_undo_init(&u);
+    xie_buffer b;
+    xie_buf_init(&b);
+
+    undo_insert(&u, &b, 0, "ab", 1000);
+    xie_undo_break(&u);
+    undo_insert(&u, &b, 2, "cd", 1010);
+
+    size_t undoable = 0, redoable = 0;
+    xie_undo_depth(&u, &undoable, &redoable);
+    CHECK(undoable == 2, "an explicit break splits the action");
+    CHECK(xie_undo_apply(&u, &b, 0, NULL) == 0, "undo after the break");
+    CHECK(buf_is(&b, "ab"), "only the post-break edit is undone");
+
+    xie_buf_free(&b);
+    xie_undo_free(&u);
+}
+
+/* Backspace deletes to the left and Delete deletes to the right; both runs fold
+ * into one action, and undo puts the bytes back in the right order. */
+static void test_undo_merge_deletes(void)
+{
+    xie_undo u;
+    xie_undo_init(&u);
+    xie_buffer b;
+    xie_buf_init(&b);
+
+    xie_buf_set(&b, "abcd", 4);
+    undo_delete(&u, &b, 3, 1, 1000); /* backspace d */
+    undo_delete(&u, &b, 2, 1, 1010); /* backspace c */
+    size_t undoable = 0, redoable = 0;
+    xie_undo_depth(&u, &undoable, &redoable);
+    CHECK(undoable == 1, "two backspaces are one action");
+    CHECK(buf_is(&b, "ab"), "both characters are gone");
+    size_t caret = 999;
+    CHECK(xie_undo_apply(&u, &b, 0, &caret) == 0, "undo the backspace run");
+    CHECK(buf_is(&b, "abcd"), "undo restores the characters in order");
+    CHECK(caret == 4, "the caret lands after the restored text");
+    xie_buf_free(&b);
+    xie_undo_free(&u);
+
+    xie_undo_init(&u);
+    xie_buf_init(&b);
+    xie_buf_set(&b, "abcd", 4);
+    undo_delete(&u, &b, 1, 1, 1000); /* Delete b */
+    undo_delete(&u, &b, 1, 1, 1010); /* Delete c */
+    xie_undo_depth(&u, &undoable, &redoable);
+    CHECK(undoable == 1, "two Delete presses are one action");
+    CHECK(buf_is(&b, "ad"), "both characters are gone");
+    CHECK(xie_undo_apply(&u, &b, 0, &caret) == 0, "undo the Delete run");
+    CHECK(buf_is(&b, "abcd"), "undo restores the characters in order");
+    CHECK(caret == 3, "the caret lands after the restored text");
+
+    xie_buf_free(&b);
+    xie_undo_free(&u);
+}
+
+/* Only the same kind of edit merges: typing over a selection (a replace) and
+ * moving the caret both start a new action. */
+static void test_undo_merge_kinds(void)
+{
+    xie_undo u;
+    xie_undo_init(&u);
+    xie_buffer b;
+    xie_buf_init(&b);
+
+    /* insert then delete of that same character */
+    undo_insert(&u, &b, 0, "a", 1000);
+    undo_delete(&u, &b, 0, 1, 1010);
+    size_t undoable = 0, redoable = 0;
+    xie_undo_depth(&u, &undoable, &redoable);
+    CHECK(undoable == 2, "an insert and a delete do not merge");
+    CHECK(buf_is(&b, ""), "the delete landed");
+    xie_buf_free(&b);
+    xie_undo_free(&u);
+
+    /* a caret move: the second insert is not at the end of the first */
+    xie_undo_init(&u);
+    xie_buf_init(&b);
+    undo_insert(&u, &b, 0, "a", 1000);
+    undo_insert(&u, &b, 0, "b", 1010);
+    xie_undo_depth(&u, &undoable, &redoable);
+    CHECK(undoable == 2, "non-adjacent inserts do not merge");
+    CHECK(buf_is(&b, "ba"), "the second insert landed at the caret");
+
+    xie_buf_free(&b);
+    xie_undo_free(&u);
+}
+
+/* The save point is what makes the title's " *" disappear and come back
+ * (acceptance criterion 2), so it is a property of the history, not of a byte
+ * comparison against the disk. */
+static void test_undo_save_point(void)
+{
+    xie_undo u;
+    xie_undo_init(&u);
+    xie_buffer b;
+    xie_buf_init(&b);
+
+    undo_insert(&u, &b, 0, "ab", 1000);
+    xie_undo_mark_saved(&u);
+    CHECK(xie_undo_clean(&u), "a successful write is the clean position");
+    CHECK(buf_is(&b, "ab"), "the saved text is what was typed");
+
+    /* Well inside the merge window, but a save is a boundary: if this merged
+     * into the saved action, the document would look clean after typing. */
+    undo_insert(&u, &b, 2, "cd", 1010);
+    size_t undoable = 0, redoable = 0;
+    xie_undo_depth(&u, &undoable, &redoable);
+    CHECK(undoable == 2, "typing after a save is its own action");
+    CHECK(!xie_undo_clean(&u), "typing after a save is dirty");
+
+    size_t caret = 999;
+    CHECK(xie_undo_apply(&u, &b, 0, &caret) == 0, "undo back to the save point");
+    CHECK(buf_is(&b, "ab"), "the post-save text is gone");
+    CHECK(xie_undo_clean(&u), "undoing to the save point makes it clean again");
+    CHECK(caret == 2, "the caret lands at the boundary of the undone text");
+
+    CHECK(xie_undo_apply(&u, &b, 0, NULL) == 0, "undo one step past the save");
+    CHECK(buf_is(&b, ""), "the saved text itself is undone");
+    CHECK(!xie_undo_clean(&u), "below the save point the document is dirty again");
+
+    CHECK(xie_undo_apply(&u, &b, 1, &caret) == 0, "redo back to the save point");
+    CHECK(xie_undo_clean(&u), "the save point is clean in both directions");
+    CHECK(caret == 2, "redo lands at the end of the restored text");
+
+    xie_buf_free(&b);
+    xie_undo_free(&u);
+}
+
+/* The save point is an action identity, not a cursor index: after the saved
+ * action is thrown away by a new edit, standing at the same index must not
+ * claim to be clean. */
+static void test_undo_save_point_identity(void)
+{
+    xie_undo u;
+    xie_undo_init(&u);
+    xie_buffer b;
+    xie_buf_init(&b);
+
+    undo_insert(&u, &b, 0, "ab", 1000); /* action 1 */
+    xie_undo_mark_saved(&u);            /* save point = action 1 */
+    undo_insert(&u, &b, 2, "cd", 1010); /* action 2 */
+    CHECK(xie_undo_apply(&u, &b, 0, NULL) == 0, "undo action 2");
+    CHECK(xie_undo_clean(&u), "at the save point");
+    CHECK(xie_undo_apply(&u, &b, 0, NULL) == 0, "undo action 1");
+    CHECK(!xie_undo_clean(&u), "below the save point");
+
+    /* A new edit here truncates the redo branch, so action 2 is gone and the
+     * cursor will pass through the same index again. */
+    undo_insert(&u, &b, 0, "XY", 1020);
+    CHECK(xie_undo_apply(&u, &b, 1, NULL) == -1, "the redo branch was truncated");
+
+    size_t undoable = 0, redoable = 0;
+    xie_undo_depth(&u, &undoable, &redoable);
+    CHECK(undoable == 1 && redoable == 0, "the new edit is the only action");
+    CHECK(!xie_undo_clean(&u), "the same index is not the same saved state");
+
+    xie_buf_free(&b);
+    xie_undo_free(&u);
+}
+
+/* Redo walks every undone action back, in order, to the newest state. */
+static void test_undo_redo_to_latest(void)
+{
+    xie_undo u;
+    xie_undo_init(&u);
+    xie_buffer b;
+    xie_buf_init(&b);
+
+    undo_insert(&u, &b, 0, "one", 1000);
+    xie_undo_break(&u);
+    undo_insert(&u, &b, 3, " two", 1010);
+    xie_undo_break(&u);
+    undo_insert(&u, &b, 7, " three", 1020);
+
+    size_t caret = 0;
+    while (xie_undo_apply(&u, &b, 0, &caret) == 0) {
+    }
+    CHECK(buf_is(&b, ""), "undoing everything reaches the empty start");
+    CHECK(caret == 0, "the caret is at the start of the document");
+
+    while (xie_undo_apply(&u, &b, 1, &caret) == 0) {
+    }
+    CHECK(buf_is(&b, "one two three"), "redo returns to the latest state");
+    CHECK(caret == 13, "redo leaves the caret at the end of the last change");
+
+    xie_buf_free(&b);
+    xie_undo_free(&u);
+}
+
+static void test_undo_reset(void)
+{
+    xie_undo u;
+    xie_undo_init(&u);
+    xie_buffer b;
+    xie_buf_init(&b);
+
+    undo_insert(&u, &b, 0, "draft", 1000);
+    xie_undo_reset(&u); /* another file was loaded */
+    CHECK(xie_undo_clean(&u), "a reset history is at its save point");
+
+    size_t undoable = 0, redoable = 0;
+    xie_undo_depth(&u, &undoable, &redoable);
+    CHECK(undoable == 0 && redoable == 0, "reset keeps no actions");
+    CHECK(xie_undo_apply(&u, &b, 0, NULL) == -1, "nothing to undo after a reset");
+
+    /* The next document's history starts clean and empty, and its first edit
+     * is a normal action. */
+    undo_insert(&u, &b, 0, "next", 1010);
+    CHECK(!xie_undo_clean(&u), "the next document's first edit is dirty");
+    CHECK(xie_undo_apply(&u, &b, 0, NULL) == 0, "and it can be undone");
+
+    xie_buf_free(&b);
+    xie_undo_free(&u);
+}
+
+/* Acceptance criterion 5: a long random walk of edits, undone all the way back,
+ * must reproduce the starting bytes exactly —not "equal text", the same bytes.
+ * A fixed-seed xorshift keeps a failure reproducible; the clock jumps so the
+ * run exercises both merging and splitting. */
+static unsigned int fuzz_next(unsigned int *s)
+{
+    unsigned int x = *s;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *s = x;
+    return x;
+}
+
+static void test_undo_fuzz(void)
+{
+    static const char seed_text[] =
+        "# Title\n"
+        "\n"
+        "A paragraph with \xE4\xB8\xAD\xE6\x96\x87 text.\n"
+        "\n"
+        "- one\n"
+        "- two\n"
+        "\n"
+        "> quote\n";
+    const size_t seed_len = sizeof(seed_text) - 1;
+
+    xie_undo u;
+    xie_undo_init(&u);
+    xie_buffer b;
+    xie_buf_init(&b);
+    xie_buf_set(&b, seed_text, seed_len);
+
+    char *initial = (char *)malloc(seed_len + 1);
+    char *latest = NULL;
+    if (!initial) {
+        CHECK(0, "alloc the initial copy");
+        xie_buf_free(&b);
+        xie_undo_free(&u);
+        return;
+    }
+    memcpy(initial, seed_text, seed_len);
+    initial[seed_len] = 0;
+
+    static const char alphabet[] = "abcXYZ 09#-\n";
+    unsigned int rng = 0x9E3779B9u;
+    unsigned long long now = 1000;
+    const size_t edits = 10000;
+
+    for (size_t i = 0; i < edits; i++) {
+        unsigned int r = fuzz_next(&rng);
+
+        /* Slow down sometimes and speed up sometimes, so consecutive edits
+         * both fall inside the 500 ms window and outside it. */
+        now += ((r >> 24) % 11 == 0) ? XIE_UNDO_MERGE_MS + 1 : (r % 40);
+
+        int do_insert = (r & 1u) != 0 || b.len == 0;
+
+        /* Half the edits continue at the caret (typing forward, backspace),
+         * which is what makes merged runs happen; the rest land anywhere so a
+         * bad merge cannot hide behind an orderly walk. */
+        size_t pos;
+        if (r & 2u) pos = do_insert ? b.len : (b.len ? b.len - 1 : 0);
+        else pos = b.len ? (size_t)((r >> 8) % (b.len + 1)) : 0;
+
+        if (do_insert) {
+            char add[8];
+            size_t n = 1 + (size_t)((r >> 16) % (sizeof(add) - 1));
+            for (size_t k = 0; k < n; k++) {
+                add[k] = alphabet[(r >> (k % 16)) % (sizeof(alphabet) - 1)];
+            }
+            undo_insert_n(&u, &b, pos, add, n, now);
+        } else {
+            size_t n = 1;
+            if (!(r & 2u)) {
+                n = 1 + (size_t)((r >> 16) % 8);
+                if (n > b.len - pos) n = b.len - pos;
+            }
+            if (n) undo_delete(&u, &b, pos, n, now);
+        }
+    }
+
+    latest = (char *)malloc(b.len + 1);
+    if (!latest) {
+        CHECK(0, "alloc the final copy");
+        free(initial);
+        xie_buf_free(&b);
+        xie_undo_free(&u);
+        return;
+    }
+    if (b.len) memcpy(latest, b.data, b.len);
+    latest[b.len] = 0;
+    size_t latest_len = b.len;
+
+    /* Undo the whole walk. The comparison is byte for byte against the copy
+     * taken before the first edit, which is the acceptance criterion. */
+    size_t caret = 0;
+    size_t undone = 0;
+    while (xie_undo_apply(&u, &b, 0, &caret) == 0) undone++;
+
+    CHECK(undone > 1, "the random walk produced more than one action");
+    CHECK(undone < edits, "some of the walk's edits merged into shared actions");
+    CHECK(undone <= edits, "undo steps cannot exceed the edit count");
+    CHECK(b.len == seed_len, "undo back to the origin has the original length");
+    CHECK(b.len == seed_len && memcmp(b.data ? b.data : "", initial, seed_len) == 0,
+          "undo back to the origin is byte-identical");
+
+    /* And forward again, so redo is held to the same standard. */
+    while (xie_undo_apply(&u, &b, 1, &caret) == 0) {
+    }
+    CHECK(b.len == latest_len, "redo returns to the latest length");
+    CHECK(b.len == latest_len && memcmp(b.data ? b.data : "", latest, latest_len) == 0,
+          "redo returns to the latest bytes");
+
+    free(latest);
+    free(initial);
+    xie_buf_free(&b);
+    xie_undo_free(&u);
+}
+
+/* A replace (typing over a selection) is one action, and it never merges with
+ * the next edit even when that edit is adjacent and inside the window. */
+static void test_undo_replace(void)
+{
+    xie_undo u;
+    xie_undo_init(&u);
+    xie_buffer b;
+    xie_buf_init(&b);
+    xie_buf_set(&b, "abcdef", 6);
+
+    xie_undo_record(&u, 2, "cd", 2, "XY", 2, 1000);
+    xie_buf_delete(&b, 2, 2);
+    xie_buf_insert(&b, 2, "XY", 2);
+    CHECK(buf_is(&b, "abXYef"), "the replace landed");
+
+    size_t caret = 999;
+    CHECK(xie_undo_apply(&u, &b, 0, &caret) == 0, "a replace can be undone");
+    CHECK(buf_is(&b, "abcdef"), "undo restores the replaced bytes");
+    CHECK(caret == 4, "the caret lands after the restored text");
+
+    CHECK(xie_undo_apply(&u, &b, 1, &caret) == 0, "a replace can be redone");
+    CHECK(buf_is(&b, "abXYef"), "redo puts the replacement back");
+
+    /* An adjacent insert within the window must not fold into the replace. */
+    xie_undo_record(&u, 4, NULL, 0, "Z", 1, 1010);
+    xie_buf_insert(&b, 4, "Z", 1);
+    size_t undoable = 0, redoable = 0;
+    xie_undo_depth(&u, &undoable, &redoable);
+    CHECK(undoable == 2, "a replace and an insert do not merge");
+    CHECK(xie_undo_apply(&u, &b, 0, NULL) == 0, "undo the insert");
+    CHECK(buf_is(&b, "abXYef"), "the replace survives");
+
+    xie_buf_free(&b);
+    xie_undo_free(&u);
+}
+
 int main(void)
 {
     test_kinds();
@@ -695,6 +1235,20 @@ int main(void)
     test_doc_reload();
     test_doc_absent_disk();
     test_doc_title();
+    test_undo_one_edit();
+    test_undo_replace();
+    test_undo_merge_typing();
+    test_undo_merge_window();
+    test_undo_newline_splits();
+    test_undo_deleting_newline_splits();
+    test_undo_break_splits();
+    test_undo_merge_deletes();
+    test_undo_merge_kinds();
+    test_undo_save_point();
+    test_undo_save_point_identity();
+    test_undo_redo_to_latest();
+    test_undo_reset();
+    test_undo_fuzz();
 
     if (g_failures) {
         printf("%d check(s) failed\n", g_failures);

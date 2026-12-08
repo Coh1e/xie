@@ -67,8 +67,10 @@ void xie_doc_opened(xie_document *d, const wchar_t *name, const wchar_t *path,
                     const char *text, size_t len, xie_eol eol,
                     xie_disk_state state);
 
-/* The text changed: the document is now dirty. */
-void xie_doc_touch(xie_document *d);
+/* Set or clear the dirty mark. The host does not decide this from "an edit
+ * happened": it passes whether the undo history is away from its save point,
+ * so undoing back to the save point clears the mark (GLOSSARY: 保存点). */
+void xie_doc_set_dirty(xie_document *d, int dirty);
 
 int xie_doc_dirty(const xie_document *d);
 const char *xie_doc_text(const xie_document *d, size_t *len);

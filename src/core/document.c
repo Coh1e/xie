@@ -74,9 +74,9 @@ void xie_doc_opened(xie_document *d, const wchar_t *name, const wchar_t *path,
     doc_record_disk(d, state);
 }
 
-void xie_doc_touch(xie_document *d)
+void xie_doc_set_dirty(xie_document *d, int dirty)
 {
-    d->dirty = 1;
+    d->dirty = dirty ? 1 : 0;
 }
 
 int xie_doc_dirty(const xie_document *d)

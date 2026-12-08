@@ -179,7 +179,6 @@ static void ed_reindex(xie_editor *e)
     for (size_t k = idx; k < e->nlines; k++) line_free(&e->lines[k]);
     e->nlines = idx;
     e->blocks_stale = 1;
-    e->text_rev++;
 }
 
 static size_t ed_line_of(const xie_editor *e, size_t byte)
@@ -266,6 +265,7 @@ void xie_ed_init(xie_editor *e, IDWriteFactory *dw, IDWriteTextFormat *fmt)
     ZeroMemory(e, sizeof(*e));
     xie_buf_init(&e->buf);
     xie_blocks_init(&e->blocks);
+    xie_undo_init(&e->undo);
     e->dw = dw;
     e->fmt = fmt;
     e->caret_on = 1;
@@ -303,6 +303,7 @@ void xie_ed_free(xie_editor *e)
     e->lines_cap = 0;
     if (e->comp_lay) { IDWriteTextLayout_Release(e->comp_lay); e->comp_lay = NULL; }
     xie_blocks_free(&e->blocks);
+    xie_undo_free(&e->undo);
     xie_buf_free(&e->buf);
 }
 
@@ -315,6 +316,7 @@ void xie_ed_set_text(xie_editor *e, const char *utf8, size_t n)
     e->pref_x = -1.0f;
     e->composing = 0;
     e->comp_len = 0;
+    xie_undo_reset(&e->undo); /* another text, another history */
     ed_reindex(e);
 }
 
@@ -322,11 +324,6 @@ const char *xie_ed_text(const xie_editor *e, size_t *len)
 {
     if (len) *len = e->buf.len;
     return e->buf.data ? e->buf.data : "";
-}
-
-uint32_t xie_ed_text_rev(const xie_editor *e)
-{
-    return e->text_rev;
 }
 
 void xie_ed_viewport(xie_editor *e, float w, float h)
@@ -426,7 +423,18 @@ static void ed_set_caret(xie_editor *e, size_t pos, int extend)
 
 /* ------------------------------------------------------------------ edit ops */
 
-static void ed_replace_range(xie_editor *e, size_t a, size_t b, const char *s, size_t n)
+/* Wall clock for the undo merge window. GetTickCount64 is monotonic, so a
+ * backwards jump cannot split or merge an action by accident, and it is cheap
+ * enough to read once per keystroke. */
+static unsigned long long ed_now_ms(void)
+{
+    return (unsigned long long)GetTickCount64();
+}
+
+/* Apply a text change to the buffer and the caret, without touching the
+ * history. Undo and redo use this; user edits go through ed_replace_range,
+ * which records first. */
+static void ed_mutate(xie_editor *e, size_t a, size_t b, const char *s, size_t n)
 {
     if (b > a) xie_buf_delete(&e->buf, a, b - a);
     if (n) xie_buf_insert(&e->buf, a, s, n);
@@ -436,6 +444,65 @@ static void ed_replace_range(xie_editor *e, size_t a, size_t b, const char *s, s
     ed_reindex(e);
     if (e->composing) ed_build_comp_layout(e);
     ed_ensure_caret_visible(e);
+}
+
+/* Every user edit comes through here, so every edit is in the history. Record
+ * before mutating: the bytes being removed still exist in the buffer, and the
+ * history copies them. */
+static void ed_replace_range(xie_editor *e, size_t a, size_t b, const char *s, size_t n)
+{
+    if (b > e->buf.len) b = e->buf.len;
+    if (a > b) a = b;
+    xie_undo_record(&e->undo, a, e->buf.data ? e->buf.data + a : NULL, b - a,
+                    s, n, ed_now_ms());
+    ed_mutate(e, a, b, s, n);
+}
+
+/* One history step: apply the patch to the buffer, then put the caret where the
+ * change is instead of at the document start (acceptance criterion 4). */
+static int ed_history_step(xie_editor *e, int redo)
+{
+    if (e->composing) return 0; /* the composition string owns the caret */
+
+    size_t caret = 0;
+    if (xie_undo_apply(&e->undo, &e->buf, redo, &caret) != 0) return 0;
+
+    e->caret = caret;
+    e->anchor = caret;
+    e->pref_x = -1.0f;
+    ed_reindex(e);
+    ed_ensure_caret_visible(e);
+    return 1;
+}
+
+int xie_ed_undo(xie_editor *e)
+{
+    return ed_history_step(e, 0);
+}
+
+int xie_ed_redo(xie_editor *e)
+{
+    return ed_history_step(e, 1);
+}
+
+int xie_ed_clean(const xie_editor *e)
+{
+    return xie_undo_clean(&e->undo);
+}
+
+void xie_ed_mark_saved(xie_editor *e)
+{
+    xie_undo_mark_saved(&e->undo);
+}
+
+void xie_ed_break_undo(xie_editor *e)
+{
+    xie_undo_break(&e->undo);
+}
+
+void xie_ed_undo_depth(const xie_editor *e, size_t *undoable, size_t *redoable)
+{
+    xie_undo_depth(&e->undo, undoable, redoable);
 }
 
 static void ed_replace_selection(xie_editor *e, const char *s, size_t n)
@@ -555,7 +622,11 @@ static void ed_paste(xie_editor *e)
     xie_buf_init(&tmp);
     xie_buf_set(&tmp, utf8, n);
     xie_buf_normalize_eol(&tmp);
+    /* The clipboard is one unit: undo removes the whole pasted block, and
+     * typing after it is not folded into the paste. */
+    xie_undo_break(&e->undo);
     ed_replace_selection(e, tmp.data ? tmp.data : "", tmp.len);
+    xie_undo_break(&e->undo);
     xie_buf_free(&tmp);
     free(utf8);
 }
@@ -760,7 +831,11 @@ void xie_ed_ime_result(xie_editor *e, const WCHAR *s, UINT32 n)
         size_t bytes = utf16_to_utf8(s, n, utf8, (size_t)n * 4 + 4);
         e->composing = 0;
         e->comp_len = 0;
+        /* What was committed is one action: undo takes the whole word back,
+         * not half of it, and does not take the ASCII typed before it. */
+        xie_undo_break(&e->undo);
         ed_replace_selection(e, utf8, bytes);
+        xie_undo_break(&e->undo);
         ed_build_comp_layout(e);
         free(utf8);
     }
