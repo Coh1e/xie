@@ -377,6 +377,14 @@ size_t xie_ed_visual_line_of(xie_editor *e, int vline)
     return lo < e->nlines ? lo : e->nlines - 1;
 }
 
+/* Top of a logical line in content DIPs: the visual lines before it times the
+ * uniform line height. Call after line_layout() so the line's own count is
+ * measured, not estimated. */
+static float ed_line_top(xie_editor *e, size_t li)
+{
+    return (float)xie_ed_visual_before(e, li) * e->line_h;
+}
+
 static IDWriteTextLayout *line_layout(xie_editor *e, size_t i)
 {
     xie_line *l = &e->lines[i];
@@ -384,12 +392,20 @@ static IDWriteTextLayout *line_layout(xie_editor *e, size_t i)
 
     UINT32 n = 0;
     const WCHAR *w = line_text(e, i, &n);
-    if (!w || !e->dw || !e->fmt) return NULL;
+    if (!w || !e->dw || !e->fmt_wrap) return NULL;
 
-    if (SUCCEEDED(IDWriteFactory_CreateTextLayout(e->dw, w, n, e->fmt, 100000.0f, e->line_h * 4.0f,
-                                                  &l->lay)) &&
+    /* Wrap at the viewport width. The max height is the worst case (one
+     * character per visual line), so DWrite never clips a wrapped line. */
+    float width = e->layout_width > 0.0f ? e->layout_width : 800.0f;
+    float height = e->line_h * ((float)n + 1.0f);
+    if (SUCCEEDED(
+            IDWriteFactory_CreateTextLayout(e->dw, w, n, e->fmt_wrap, width, height, &l->lay)) &&
         l->lay) {
         e->lines_rebuilt++;
+
+        UINT32 count = 0;
+        IDWriteTextLayout_GetLineMetrics(l->lay, NULL, 0, &count);
+        ed_vis_set(e, i, count > 0 ? (int)count : 1);
     }
     return l->lay;
 }
@@ -419,7 +435,9 @@ static void ed_build_comp_layout(xie_editor *e)
     memcpy(tmp + cu + e->comp_len, w + cu, (n - cu) * sizeof(WCHAR));
 
     e->comp_line = (int)li;
-    IDWriteFactory_CreateTextLayout(e->dw, tmp, (UINT32)total, e->fmt, 100000.0f, e->line_h * 4.0f,
+    float width = e->layout_width > 0.0f ? e->layout_width : 800.0f;
+    float height = e->line_h * ((float)total + 1.0f);
+    IDWriteFactory_CreateTextLayout(e->dw, tmp, (UINT32)total, e->fmt_wrap, width, height,
                                     &e->comp_lay);
     free(tmp);
 }
@@ -555,9 +573,18 @@ void xie_ed_viewport(xie_editor *e, float w, float h)
     if (w > 0.0f && w != e->layout_width) {
         e->layout_width = w;
         for (size_t i = 0; i < e->nlines; i++) {
+            if (e->lines[i].lay) {
+                IDWriteTextLayout_Release(e->lines[i].lay);
+                e->lines[i].lay = NULL;
+            }
             e->lines[i].nvis = 0;
             e->lines[i].nvis_est = 0;
         }
+        if (e->comp_lay) {
+            IDWriteTextLayout_Release(e->comp_lay);
+            e->comp_lay = NULL;
+        }
+        if (e->composing) ed_build_comp_layout(e);
         e->vis_stale = 1;
     }
 }
@@ -592,8 +619,8 @@ void xie_ed_caret_metrics(xie_editor *e, float *x, float *y, float *height)
     xie_line *l = &e->lines[li];
     IDWriteTextLayout *lay = paint_layout(e, li);
 
-    *y = (float)li * e->line_h;
-    *height = e->line_h;
+    float top = ed_line_top(e, li);
+    *y = top;
     if (!lay) return;
 
     UINT32 cu = (UINT32)u16_of_byte(e->buf.data + l->start, l->len, e->caret - l->start);
@@ -602,6 +629,8 @@ void xie_ed_caret_metrics(xie_editor *e, float *x, float *y, float *height)
     float px = 0.0f, py = 0.0f;
     if (SUCCEEDED(IDWriteTextLayout_HitTestTextPosition(lay, cu, FALSE, &px, &py, &m))) {
         *x = px;
+        *y = top + py;
+        if (m.height > 0.0f) *height = m.height;
     }
 }
 
@@ -613,9 +642,9 @@ void xie_ed_composition_point(xie_editor *e, UINT32 char_pos, float *x, float *y
 
     if (e->nlines == 0) return;
     size_t li = ed_line_of(e, e->caret);
-    *y = (float)li * e->line_h;
-
     IDWriteTextLayout *lay = e->comp_lay ? e->comp_lay : line_layout(e, li);
+    float top = ed_line_top(e, li);
+    *y = top;
     if (!lay) return;
 
     xie_line *l = &e->lines[li];
@@ -626,6 +655,7 @@ void xie_ed_composition_point(xie_editor *e, UINT32 char_pos, float *x, float *y
     float px = 0.0f, py = 0.0f;
     if (SUCCEEDED(IDWriteTextLayout_HitTestTextPosition(lay, cu, FALSE, &px, &py, &m))) {
         *x = px;
+        *y = top + py;
         *height = m.height > 0.0f ? m.height : e->line_h;
     }
 }
@@ -645,7 +675,7 @@ static void ed_ensure_caret_visible(xie_editor *e)
     if (y < e->scroll) e->scroll = y;
     if (y + h > e->scroll + e->view_h) e->scroll = y + h - e->view_h;
 
-    float total = (float)e->nlines * e->line_h;
+    float total = (float)xie_ed_visual_before(e, e->nlines) * e->line_h;
     float max_scroll = total - e->view_h;
     if (max_scroll < 0.0f) max_scroll = 0.0f;
     if (e->scroll > max_scroll) e->scroll = max_scroll;
@@ -899,23 +929,37 @@ void xie_ed_key(xie_editor *e, UINT vk, int ctrl, int shift)
     case VK_DOWN: {
         if (e->nlines == 0) return;
         if (e->pref_x < 0.0f) ed_sync_pref_x(e);
+
         size_t li = ed_line_of(e, e->caret);
-        if (vk == VK_UP) {
-            if (li == 0) return;
-            li--;
-        } else {
-            if (li + 1 >= e->nlines) return;
-            li++;
-        }
         IDWriteTextLayout *lay = line_layout(e, li);
         if (!lay) return;
+
+        xie_line *l = &e->lines[li];
+        UINT32 cu = (UINT32)u16_of_byte(e->buf.data + l->start, l->len, e->caret - l->start);
+        DWRITE_HIT_TEST_METRICS cm;
+        float cx = 0.0f, cy = 0.0f;
+        if (FAILED(IDWriteTextLayout_HitTestTextPosition(lay, cu, FALSE, &cx, &cy, &cm))) return;
+
+        int local_vis = (int)(cy / e->line_h + 0.5f);
+        int vline = xie_ed_visual_before(e, li) + local_vis;
+        int total = xie_ed_visual_before(e, e->nlines);
+        int target = vk == VK_UP ? vline - 1 : vline + 1;
+        if (target < 0 || target >= total) return;
+
+        size_t tli = xie_ed_visual_line_of(e, target);
+        IDWriteTextLayout *tlay = line_layout(e, tli);
+        if (!tlay) return;
+
+        float top = ed_line_top(e, tli);
+        float local_y = (float)target * e->line_h - top + 0.5f;
         BOOL trail = FALSE, inside = FALSE;
         DWRITE_HIT_TEST_METRICS m;
-        if (SUCCEEDED(IDWriteTextLayout_HitTestPoint(lay, e->pref_x, 1.0f, &trail, &inside, &m))) {
-            UINT32 cu = m.textPosition + (trail ? m.length : 0);
-            xie_line *l = &e->lines[li];
-            size_t off = byte_of_u16(e->buf.data + l->start, l->len, cu);
-            ed_set_caret(e, l->start + off, shift);
+        if (SUCCEEDED(
+                IDWriteTextLayout_HitTestPoint(tlay, e->pref_x, local_y, &trail, &inside, &m))) {
+            UINT32 ncu = m.textPosition + (trail ? m.length : 0);
+            xie_line *tl = &e->lines[tli];
+            size_t off = byte_of_u16(e->buf.data + tl->start, tl->len, ncu);
+            ed_set_caret(e, tl->start + off, shift);
         }
         return;
     }
@@ -1011,19 +1055,35 @@ void xie_ed_click(xie_editor *e, float x, float y, float ox, float oy, int exten
     float ly = y - oy + e->scroll;
     if (ly < 0.0f) ly = 0.0f;
 
-    size_t li = (size_t)(ly / e->line_h);
-    if (li >= e->nlines) li = e->nlines - 1;
-
-    e->pref_x = x - ox;
+    int vline = (int)(ly / e->line_h);
+    size_t li = xie_ed_visual_line_of(e, vline);
     IDWriteTextLayout *lay = line_layout(e, li);
+
+    /* The line may have been an estimate; measuring it can move the visual
+     * line to its neighbour. Two tries settle the AC's 2000-char case. */
+    size_t settled = xie_ed_visual_line_of(e, vline);
+    if (settled != li) {
+        li = settled;
+        lay = line_layout(e, li);
+    }
     if (!lay) return;
 
+    xie_line *l = &e->lines[li];
+    float top = ed_line_top(e, li);
+    float local_y = ly - top;
+    int nvis = l->nvis > 0 ? l->nvis : 1;
+    float line_bottom = (float)nvis * e->line_h;
+    if (local_y < 0.0f) local_y = 0.0f;
+    if (local_y > line_bottom - 1.0f) local_y = line_bottom - 1.0f;
+
+    e->pref_x = x - ox;
     BOOL trail = FALSE, inside = FALSE;
     DWRITE_HIT_TEST_METRICS m;
-    if (FAILED(IDWriteTextLayout_HitTestPoint(lay, x - ox, 1.0f, &trail, &inside, &m))) return;
+    if (FAILED(IDWriteTextLayout_HitTestPoint(lay, x - ox, local_y + 0.5f, &trail, &inside, &m))) {
+        return;
+    }
 
     UINT32 cu = m.textPosition + (trail ? m.length : 0);
-    xie_line *l = &e->lines[li];
     size_t off = byte_of_u16(e->buf.data + l->start, l->len, cu);
     ed_set_caret(e, l->start + off, extend);
 }
@@ -1032,7 +1092,7 @@ void xie_ed_wheel(xie_editor *e, float dy)
 {
     e->scroll -= dy * e->line_h * 1.6f;
 
-    float total = (float)e->nlines * e->line_h;
+    float total = (float)xie_ed_visual_before(e, e->nlines) * e->line_h;
     float max_scroll = total - e->view_h;
     if (max_scroll < 0.0f) max_scroll = 0.0f;
     if (e->scroll > max_scroll) e->scroll = max_scroll;
@@ -1135,16 +1195,20 @@ void xie_ed_reset_lines_rebuilt(xie_editor *e)
 
 /* Line range the viewport covers, inclusive and clamped. Paint and the bench
  * seam both walk it, so "what is on screen" has exactly one definition. */
-static void ed_visible_lines(const xie_editor *e, int *first, int *last)
+static void ed_visible_lines(xie_editor *e, int *first, int *last)
 {
-    int f = (int)(e->scroll / e->line_h);
-    if (f < 0) f = 0;
+    int total = xie_ed_visual_before(e, e->nlines);
+    if (total < 1) total = 1;
 
-    int l = (int)((e->scroll + e->view_h) / e->line_h) + 1;
-    if (l > (int)e->nlines) l = (int)e->nlines;
+    int vf = (int)(e->scroll / e->line_h);
+    if (vf < 0) vf = 0;
+    if (vf > total) vf = total;
 
-    *first = f;
-    *last = l;
+    int vl = (int)((e->scroll + e->view_h) / e->line_h) + 1;
+    if (vl > total) vl = total;
+
+    *first = (int)xie_ed_visual_line_of(e, vf);
+    *last = (int)xie_ed_visual_line_of(e, vl);
 }
 
 size_t xie_ed_prepare_view(xie_editor *e)
@@ -1154,6 +1218,11 @@ size_t xie_ed_prepare_view(xie_editor *e)
     /* The same walk paint does, so the bench cannot drift from the renderer. */
     size_t nblocks = xie_ed_block_count(e);
     int first, last;
+    ed_visible_lines(e, &first, &last);
+
+    /* Visible lines are measured here; their real counts can move the visual
+     * range, so take the range once more before trusting it. */
+    for (int li = first; li <= last; li++) line_layout(e, (size_t)li);
     ed_visible_lines(e, &first, &last);
 
     size_t bi = 0;
@@ -1179,29 +1248,38 @@ void xie_ed_line_span(const xie_editor *e, size_t index, size_t *start, size_t *
     }
 }
 
-/* One selection range in layout coordinates; `rt` may be NULL to only count. */
+/* One selection range in layout coordinates; `rt` may be NULL to only count.
+ * A wrapped line returns one rect per visual line, so the buffer is sized by
+ * the caller instead of a fixed 64. */
 static int ed_hit_range(IDWriteTextLayout *lay, UINT32 start, UINT32 len, float ox, float top,
-                        ID2D1RenderTarget *rt, ID2D1SolidColorBrush *sel)
+                        int max_rects, ID2D1RenderTarget *rt, ID2D1SolidColorBrush *sel)
 {
     if (len == 0) return 0;
+    if (max_rects < 2) max_rects = 2;
 
-    DWRITE_HIT_TEST_METRICS rects[64];
+    DWRITE_HIT_TEST_METRICS *rects =
+        (DWRITE_HIT_TEST_METRICS *)malloc((size_t)max_rects * sizeof(*rects));
+    if (!rects) return 0;
+
     UINT32 got = 0;
-    if (FAILED(IDWriteTextLayout_HitTestTextRange(lay, start, len, ox, top, rects, 64, &got))) {
-        return 0;
-    }
-
-    if (rt) {
-        for (UINT32 k = 0; k < got; k++) {
-            D2D1_RECT_F r;
-            r.left = rects[k].left;
-            r.top = rects[k].top;
-            r.right = rects[k].left + rects[k].width;
-            r.bottom = rects[k].top + rects[k].height;
-            ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)sel);
+    HRESULT hr = IDWriteTextLayout_HitTestTextRange(lay, start, len, ox, top, rects,
+                                                    (UINT32)max_rects, &got);
+    int n = 0;
+    if (SUCCEEDED(hr)) {
+        n = (int)got;
+        if (rt) {
+            for (UINT32 k = 0; k < got; k++) {
+                D2D1_RECT_F r;
+                r.left = rects[k].left;
+                r.top = rects[k].top;
+                r.right = rects[k].left + rects[k].width;
+                r.bottom = rects[k].top + rects[k].height;
+                ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)sel);
+            }
         }
     }
-    return (int)got;
+    free(rects);
+    return n;
 }
 
 /* Selection rects for one line; `rt` may be NULL to only count them. */
@@ -1219,6 +1297,7 @@ static int ed_line_sel_rects(xie_editor *e, size_t i, size_t a, size_t b, float 
     IDWriteTextLayout *lay = paint_layout(e, i);
     if (!lay) return 0;
 
+    int max_rects = (l->nvis > 0 ? l->nvis : 1) + 16;
     UINT32 ua = (UINT32)u16_of_byte(e->buf.data + l->start, l->len, lo - l->start);
     UINT32 ub = (UINT32)u16_of_byte(e->buf.data + l->start, l->len, hi - l->start);
 
@@ -1232,15 +1311,17 @@ static int ed_line_sel_rects(xie_editor *e, size_t i, size_t a, size_t b, float 
         if (caret > line_end) caret = line_end;
         UINT32 cu = (UINT32)u16_of_byte(e->buf.data + l->start, l->len, caret - l->start);
 
-        if (ub <= cu) return ed_hit_range(lay, ua, ub - ua, ox, top, rt, sel);
-        if (ua >= cu) return ed_hit_range(lay, ua + e->comp_len, ub - ua, ox, top, rt, sel);
+        if (ub <= cu) return ed_hit_range(lay, ua, ub - ua, ox, top, max_rects, rt, sel);
+        if (ua >= cu) {
+            return ed_hit_range(lay, ua + e->comp_len, ub - ua, ox, top, max_rects, rt, sel);
+        }
 
-        int total = ed_hit_range(lay, ua, cu - ua, ox, top, rt, sel);
-        total += ed_hit_range(lay, cu + e->comp_len, ub - cu, ox, top, rt, sel);
+        int total = ed_hit_range(lay, ua, cu - ua, ox, top, max_rects, rt, sel);
+        total += ed_hit_range(lay, cu + e->comp_len, ub - cu, ox, top, max_rects, rt, sel);
         return total;
     }
 
-    return ed_hit_range(lay, ua, ub - ua, ox, top, rt, sel);
+    return ed_hit_range(lay, ua, ub - ua, ox, top, max_rects, rt, sel);
 }
 
 int xie_ed_sel_rects_for_view(xie_editor *e)
@@ -1250,14 +1331,15 @@ int xie_ed_sel_rects_for_view(xie_editor *e)
     size_t a = 0, b = 0;
     sel_range(e, &a, &b);
 
-    int first = (int)(e->scroll / e->line_h);
-    if (first < 0) first = 0;
-    int last = (int)((e->scroll + e->view_h) / e->line_h) + 1;
-    if (last > (int)e->nlines) last = (int)e->nlines;
+    int first, last;
+    ed_visible_lines(e, &first, &last);
+    for (int i = first; i <= last; i++) line_layout(e, (size_t)i);
+    ed_visible_lines(e, &first, &last);
 
     int total = 0;
-    for (int i = first; i < last; i++) {
-        total += ed_line_sel_rects(e, (size_t)i, a, b, 0.0f, (float)i * e->line_h, NULL, NULL);
+    for (int i = first; i <= last; i++) {
+        line_layout(e, (size_t)i);
+        total += ed_line_sel_rects(e, (size_t)i, a, b, 0.0f, ed_line_top(e, (size_t)i), NULL, NULL);
     }
     return total;
 }
@@ -1268,13 +1350,13 @@ static void draw_line(xie_editor *e, ID2D1RenderTarget *rt, size_t i, ID2D1Solid
                       int has_sel, float ox, float oy)
 {
     xie_line *l = &e->lines[i];
-    float top = oy - e->scroll + (float)i * e->line_h;
+    IDWriteTextLayout *lay = paint_layout(e, i);
+    float top = oy - e->scroll + ed_line_top(e, i);
 
     if (has_sel) {
         g_paint_sel_rects += ed_line_sel_rects(e, i, a, b, ox, top, rt, sel);
     }
 
-    IDWriteTextLayout *lay = paint_layout(e, i);
     if (lay) {
         D2D1_POINT_2F at;
         at.x = ox;
@@ -1312,6 +1394,8 @@ void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt, ID2D1SolidColorBrush *te
     int has_sel = ed_has_selection(e);
 
     int first, last;
+    ed_visible_lines(e, &first, &last);
+    for (int li = first; li <= last; li++) line_layout(e, (size_t)li);
     ed_visible_lines(e, &first, &last);
 
     /* Walk blocks, not lines: only blocks intersecting the viewport are laid

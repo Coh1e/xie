@@ -1602,6 +1602,80 @@ static int xie_smoke_wrap_model(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     return rc;
 }
 
+/* Slice 2 acceptance: click, up/down, resize and undo on a 2000-char wrapped
+ * paragraph. The layout is the only source of truth for x positions, so the
+ * click test round-trips: put the caret at a byte, read its (x, y), click one
+ * pixel to its right on the same visual line, and expect that byte back. */
+static int xie_smoke_soft_wrap(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    int rc = 0;
+    const size_t n = 2000;
+    char *text = (char *)malloc(n + 1);
+    if (!text) return 1;
+    memset(text, 'a', n);
+    text[n] = 0;
+
+    xie_editor ed;
+    xie_ed_init(&ed, dw, fmt);
+    xie_ed_set_text(&ed, text, n);
+    xie_ed_viewport(&ed, 200.0f, 600.0f);
+
+    int nvis = xie_ed_visual_measure(&ed, 0);
+    if (nvis <= 1) rc = 2;
+
+    /* AC1: click on each wrapped visual line lands on the same byte. */
+    static const size_t offsets[] = {0, 1, 50, 137, 400, 999, 1500, 1999, 2000};
+    for (size_t k = 0; k < sizeof(offsets) / sizeof(offsets[0]) && rc == 0; k++) {
+        ed.caret = ed.anchor = offsets[k];
+        float cx = 0.0f, cy = 0.0f, ch = 0.0f;
+        xie_ed_caret_metrics(&ed, &cx, &cy, &ch);
+        xie_ed_click(&ed, cx + 1.0f, cy - ed.scroll + ch * 0.5f, 0.0f, 0.0f, 0);
+        if (ed.caret != offsets[k]) {
+            printf("wrap click: offset %zu -> %zu (x=%.1f y=%.1f h=%.1f scroll=%.1f)\n", offsets[k],
+                   ed.caret, cx, cy, ch, ed.scroll);
+            rc = 3;
+        }
+    }
+
+    /* AC2: down/up move one visual line and keep the column. */
+    ed.caret = ed.anchor = 100;
+    ed.pref_x = -1.0f;
+    float x0 = 0.0f, y0 = 0.0f, h0 = 0.0f;
+    xie_ed_caret_metrics(&ed, &x0, &y0, &h0);
+    xie_ed_key(&ed, VK_DOWN, 0, 0);
+    float x1 = 0.0f, y1 = 0.0f, h1 = 0.0f;
+    xie_ed_caret_metrics(&ed, &x1, &y1, &h1);
+    if (y1 < y0 + ed.line_h * 0.5f) rc = 4;
+    if (x1 < x0 - 2.0f || x1 > x0 + 2.0f) rc = 5;
+    xie_ed_key(&ed, VK_UP, 0, 0);
+    float x2 = 0.0f, y2 = 0.0f, h2 = 0.0f;
+    xie_ed_caret_metrics(&ed, &x2, &y2, &h2);
+    if (y2 < y0 - 0.5f || y2 > y0 + 0.5f) rc = 6;
+
+    /* AC3: a resize rewraps; the caret stays on the same byte. */
+    ed.caret = ed.anchor = 1234;
+    size_t keep = ed.caret;
+    int before = xie_ed_visual_measure(&ed, 0);
+    xie_ed_viewport(&ed, 100.0f, 600.0f);
+    if (ed.caret != keep) rc = 7;
+    int after = xie_ed_visual_measure(&ed, 0);
+    if (after < before) rc = 8;
+
+    /* AC4: an edit and its undo do not break the visual-line cache. */
+    xie_ed_viewport(&ed, 200.0f, 600.0f);
+    int base = xie_ed_visual_measure(&ed, 0);
+    ed.caret = ed.anchor = n - 1;
+    xie_ed_char(&ed, L'b');
+    if (!xie_ed_undo(&ed)) rc = 9;
+    if (!ed_is(&ed, text)) rc = 10;
+    if (xie_ed_visual_measure(&ed, 0) != base) rc = 11;
+
+    xie_ed_free(&ed);
+    free(text);
+    if (rc) printf("soft-wrap smoke: check %d failed\n", rc);
+    return rc;
+}
+
 /* Editor-level manual-checklist items that do not need a window: click maps to
  * a text position, the movement keys move the caret, Shift extends the
  * selection, a typed character replaces a selection, Backspace/Delete remove
@@ -1800,6 +1874,9 @@ int xie_smoke(void)
 
         /* Soft-wrap model (ADR-0010 slice 1): visual counts, index, resize. */
         if (rc == 0 && xie_smoke_wrap_model(g.dw_factory, g.fmt_body) != 0) rc = 18;
+
+        /* Soft-wrap interactions (slice 2): click, up/down, resize, undo. */
+        if (rc == 0 && xie_smoke_soft_wrap(g.dw_factory, g.fmt_body) != 0) rc = 19;
 
         xie_ed_free(&ed);
         app_release_all();
