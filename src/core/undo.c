@@ -5,46 +5,53 @@
 
 #include "grow.h"
 
+static void run_free(xie_byte_run *r)
+{
+    free(r->data);
+    r->data = NULL;
+    r->len = 0;
+    r->cap = 0;
+}
+
 static void action_free(xie_undo_action *a)
 {
-    free(a->removed);
-    free(a->inserted);
+    run_free(&a->removed);
+    run_free(&a->inserted);
     memset(a, 0, sizeof(*a));
 }
 
-/* Copy n bytes into a growable buffer owned by an action. n == 0 releases it,
- * so an insert-only action carries no empty allocation. */
-static int bytes_set(char **dst, size_t *cap, const char *src, size_t n)
+/* Copy n bytes into a run. n == 0 empties it, so an insert-only action carries
+ * no empty allocation. */
+static int run_set(xie_byte_run *r, const char *src, size_t n)
 {
     if (n == 0) {
-        free(*dst);
-        *dst = NULL;
-        *cap = 0;
+        run_free(r);
         return 0;
     }
-    if (xie_grow((void **)dst, cap, n, 1) != 0) return -1;
-    memcpy(*dst, src, n);
+    if (xie_grow((void **)&r->data, &r->cap, n, 1) != 0) return -1;
+    memcpy(r->data, src, n);
+    r->len = n;
     return 0;
 }
 
-/* Append to a growable byte run. Returns 0 when it could not grow, in which
- * case the caller starts a new action instead of merging. */
-static int bytes_append(char **dst, size_t *cap, size_t *len, const char *src, size_t n)
+/* Append to a run. Returns 0 when it could not grow, in which case the caller
+ * starts a new action instead of merging. */
+static int run_append(xie_byte_run *r, const char *src, size_t n)
 {
     if (n == 0) return 1;
-    if (xie_grow((void **)dst, cap, *len + n, 1) != 0) return 0;
-    memcpy(*dst + *len, src, n);
-    *len += n;
+    if (xie_grow((void **)&r->data, &r->cap, r->len + n, 1) != 0) return 0;
+    memcpy(r->data + r->len, src, n);
+    r->len += n;
     return 1;
 }
 
-static int bytes_prepend(char **dst, size_t *cap, size_t *len, const char *src, size_t n)
+static int run_prepend(xie_byte_run *r, const char *src, size_t n)
 {
     if (n == 0) return 1;
-    if (xie_grow((void **)dst, cap, *len + n, 1) != 0) return 0;
-    memmove(*dst + n, *dst, *len);
-    memcpy(*dst, src, n);
-    *len += n;
+    if (xie_grow((void **)&r->data, &r->cap, r->len + n, 1) != 0) return 0;
+    memmove(r->data + n, r->data, r->len);
+    memcpy(r->data, src, n);
+    r->len += n;
     return 1;
 }
 
@@ -71,20 +78,16 @@ static int has_newline(const char *s, size_t n)
 static int merge_into(xie_undo_action *a, size_t pos, const char *removed,
                       size_t removed_len, const char *inserted, size_t inserted_len)
 {
-    if (a->removed_len == 0) {
+    if (a->removed.len == 0) {
         /* Insert, typed forward: the two runs are one run. */
-        if (pos != a->pos + a->inserted_len) return 0;
-        return bytes_append(&a->inserted, &a->inserted_cap, &a->inserted_len,
-                            inserted, inserted_len);
+        if (pos != a->pos + a->inserted.len) return 0;
+        return run_append(&a->inserted, inserted, inserted_len);
     }
 
     if (pos + removed_len == a->pos) {
         /* Backspace: the new bytes sit in front of the recorded ones, so the
          * merged range starts at pos. */
-        if (!bytes_prepend(&a->removed, &a->removed_cap, &a->removed_len,
-                           removed, removed_len)) {
-            return 0;
-        }
+        if (!run_prepend(&a->removed, removed, removed_len)) return 0;
         a->pos = pos;
         return 1;
     }
@@ -93,8 +96,7 @@ static int merge_into(xie_undo_action *a, size_t pos, const char *removed,
         /* Delete: the key keeps deleting at the same offset, so the range
          * grows to the right. prepend/append is what keeps undo's byte order
          * right for both directions. */
-        return bytes_append(&a->removed, &a->removed_cap, &a->removed_len,
-                            removed, removed_len);
+        return run_append(&a->removed, removed, removed_len);
     }
     return 0;
 }
@@ -142,7 +144,7 @@ int xie_undo_record(xie_undo *u, size_t pos, const char *removed,
      * kind, adjacent, inside the window, and no boundary crossed. */
     if (!u->break_pending && !newline && u->count > 0) {
         xie_undo_action *last = &u->actions[u->count - 1];
-        if (kind_of(last->removed_len, last->inserted_len) == kind &&
+        if (kind_of(last->removed.len, last->inserted.len) == kind &&
             kind != KIND_REPLACE && now_ms >= last->stamp_ms &&
             now_ms - last->stamp_ms <= XIE_UNDO_MERGE_MS &&
             merge_into(last, pos, removed, removed_len, inserted, inserted_len)) {
@@ -161,11 +163,9 @@ int xie_undo_record(xie_undo *u, size_t pos, const char *removed,
     a->pos = pos;
     a->stamp_ms = now_ms;
     a->id = u->next_id++;
-    a->removed_len = removed_len;
-    a->inserted_len = inserted_len;
 
-    if (bytes_set(&a->removed, &a->removed_cap, removed, removed_len) != 0 ||
-        bytes_set(&a->inserted, &a->inserted_cap, inserted, inserted_len) != 0) {
+    if (run_set(&a->removed, removed, removed_len) != 0 ||
+        run_set(&a->inserted, inserted, inserted_len) != 0) {
         action_free(a);
         return -1;
     }
@@ -211,27 +211,29 @@ static int splice(xie_buffer *b, size_t pos, size_t del, const char *ins, size_t
 
 int xie_undo_apply(xie_undo *u, xie_buffer *b, int redo, size_t *caret)
 {
+    /* Undo and redo are the same splice with the two runs swapped: undo drops
+     * what the edit inserted and puts back what it removed; redo does the
+     * reverse. The caret then sits after whatever this step put back. */
+    xie_undo_action *a;
+    const xie_byte_run *drop, *put;
+
     if (redo) {
         if (u->cursor >= u->count) return -1;
-        xie_undo_action *a = &u->actions[u->cursor];
-        /* The buffer holds what the edit inserted; put back what it removed. */
-        if (splice(b, a->pos, a->removed_len, a->inserted, a->inserted_len) != 0) {
-            return -1;
-        }
-        u->cursor++;
-        if (caret) *caret = a->pos + a->inserted_len;
+        a = &u->actions[u->cursor];
+        drop = &a->removed;
+        put = &a->inserted;
     } else {
         if (u->cursor == 0) return -1;
-        xie_undo_action *a = &u->actions[u->cursor - 1];
-        if (splice(b, a->pos, a->inserted_len, a->removed, a->removed_len) != 0) {
-            return -1;
-        }
-        u->cursor--;
-        /* Where this step put text back, the caret goes after it: undoing a
-         * backspace leaves the cursor where it was before the deletion. When
-         * the step only removes text, it stays at the start of the range. */
-        if (caret) *caret = a->pos + a->removed_len;
+        a = &u->actions[u->cursor - 1];
+        drop = &a->inserted;
+        put = &a->removed;
     }
+
+    if (splice(b, a->pos, drop->len, put->data, put->len) != 0) return -1;
+
+    if (redo) u->cursor++;
+    else u->cursor--;
+    if (caret) *caret = a->pos + put->len;
 
     /* Whatever comes next is a new edit session, not a continuation of the
      * action the cursor moved off: merging across an undo would rewrite

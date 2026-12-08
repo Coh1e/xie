@@ -6,13 +6,12 @@
  * proportional to what was typed, not to the size of the document.
  *
  * Merging: consecutive edits of the same kind (pure insert, pure delete) that
- * are adjacent in the buffer and less than XIE_UNDO_MERGE_MS apart fold into one
+ * are adjacent in the buffer and at most XIE_UNDO_MERGE_MS apart fold into one
  * action, so a word typed in one go is one Ctrl+Z. Anything else starts a new
- * action: a newline, an explicit break (focus loss, file switch, paste), a
- * save, a gap in time, or an undo/redo that moves the cursor. The clock is a
- * parameter rather than a call to GetTickCount because the core cannot include
- * windows.h (ADR-0003), and because a test can then decide time instead of
- * sleeping.
+ * action: a newline, an explicit break (focus loss, paste), a save, a gap in
+ * time, or an undo/redo that moves the cursor. The clock is a parameter rather
+ * than a call to GetTickCount because the core cannot include windows.h
+ * (ADR-0003), and because a test can then decide time instead of sleeping.
  *
  * The save point (GLOSSARY) is the *identity* of the action the history stood at
  * when the last write succeeded, not its index. A new edit after undoing
@@ -30,17 +29,21 @@
 /* How close in time two same-kind edits must be to fold into one action. */
 #define XIE_UNDO_MERGE_MS 500u
 
+/* A growable byte string owned by an action (the bytes an edit removed or
+ * inserted). */
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+} xie_byte_run;
+
 /* One undoable action: the reverse patch of a single edit, or of a run of
  * edits merged as described above. */
 typedef struct {
     unsigned long long id; /* identity, not index: the save point is one of these */
     size_t pos;            /* where the edit happened, in buffer bytes */
-    char *removed;         /* bytes the edit removed; NULL when it only inserted */
-    size_t removed_len;
-    size_t removed_cap;
-    char *inserted; /* bytes the edit inserted; NULL when it only deleted */
-    size_t inserted_len;
-    size_t inserted_cap;
+    xie_byte_run removed;  /* bytes the edit removed; empty when it only inserted */
+    xie_byte_run inserted; /* bytes the edit inserted; empty when it only deleted */
     unsigned long long stamp_ms; /* time of the last edit folded into this action */
 } xie_undo_action;
 
@@ -71,7 +74,8 @@ int xie_undo_record(xie_undo *u, size_t pos, const char *removed,
                     unsigned long long now_ms);
 
 /* The current action is complete: the next edit starts a new one even if it
- * would have merged. Used on focus loss, file switch and after a paste. */
+ * would have merged. Used on focus loss and around a paste; a file switch
+ * resets the history wholesale instead (another text has no usable patches). */
 void xie_undo_break(xie_undo *u);
 
 /* The current position became the save point (a successful write). Also starts

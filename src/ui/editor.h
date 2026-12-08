@@ -87,7 +87,8 @@ int xie_ed_clean(const xie_editor *e);
 /* Mark the current position as the save point (a successful write). */
 void xie_ed_mark_saved(xie_editor *e);
 
-/* Force the next edit into a new action: focus loss and file switches. */
+/* Force the next edit into a new action: focus loss (a file switch resets the
+ * whole history, see xie_ed_set_text). */
 void xie_ed_break_undo(xie_editor *e);
 
 /* Actions behind and ahead of the cursor (F12 overlay). */

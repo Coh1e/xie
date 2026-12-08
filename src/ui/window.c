@@ -776,14 +776,18 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
 
-        /* Undo / redo. Ctrl+Shift+Z is the second redo binding most Windows
-         * editors accept, so both it and Ctrl+Y work. */
-        if (ctrl && (wp == 'Z' || wp == 'Y')) {
-            if (wp == 'Y' || shift) xie_ed_redo(&g.ed);
-            else xie_ed_undo(&g.ed);
-            app_sync_dirty();
-            InvalidateRect(hwnd, NULL, FALSE);
-            return 0;
+        /* Undo / redo: Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y — the three bindings
+         * the ticket names. Nothing else is bound. */
+        {
+            int undo_key = ctrl && wp == 'Z' && !shift;
+            int redo_key = ctrl && ((wp == 'Z' && shift) || (wp == 'Y' && !shift));
+            if (undo_key || redo_key) {
+                if (redo_key) xie_ed_redo(&g.ed);
+                else xie_ed_undo(&g.ed);
+                app_sync_dirty();
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
         }
 
         xie_ed_key(&g.ed, (UINT)wp, ctrl, shift);
@@ -1080,9 +1084,12 @@ static int ed_is(const xie_editor *ed, const char *want)
 }
 
 /* Undo / redo through the wired-up editor, for the acceptance criteria that are
- * not the core's business: one undo for a typed run, the caret on the change
- * boundary, the title's marker following the save point, and redo back to the
- * newest state. Returns 0 on success; the value names the failed check. */
+ * not the core's business: the caret on the change boundary, the title's marker
+ * following the save point, redo back to the newest state, and a history that
+ * does not survive a file switch. The merge window itself is decided with a
+ * synthetic clock in test_core; the real clock runs here, so nothing may depend
+ * on how long a keystroke took. Returns 0 on success; the value names the
+ * failed check. */
 static int xie_smoke_undo(IDWriteFactory *dw, IDWriteTextFormat *fmt)
 {
     int rc = 0;
@@ -1097,33 +1104,35 @@ static int xie_smoke_undo(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     xie_doc_opened(&doc, L"undo.md", L"C:\\undo.md", base, base_len, XIE_EOL_LF,
                    (xie_disk_state){1, base_len, xie_doc_fingerprint(base, base_len)});
 
-    /* Criterion 1 and 4: twenty characters in the middle are one action, and
-     * the caret comes back to where they were typed, not to the document
-     * start (which is why the run is not at the end). */
+    /* Criterion 4: a run typed in the middle, undone and redone, leaves the
+     * caret on the change boundary — not at the document start (which is why
+     * the run is not at the end). How many actions the run became is the core's
+     * business; undo until empty, then redo until full. */
     static const char run[] = "abcdefghijklmnopqrst";
     xie_ed_set_text(&ed, base, base_len);
     ed.caret = ed.anchor = 6;
     for (size_t i = 0; i < sizeof(run) - 1; i++) xie_ed_char(&ed, (WCHAR)run[i]);
     if (!ed_is(&ed, "hello abcdefghijklmnopqrstworld")) rc = 1;
 
-    size_t undoable = 0, redoable = 0;
-    xie_ed_undo_depth(&ed, &undoable, &redoable);
-    if (undoable != 1) rc = 2;
+    size_t steps = 0;
+    while (xie_ed_undo(&ed)) steps++;
+    if (steps == 0) rc = 2;
+    if (!ed_is(&ed, base)) rc = 3;
+    if (ed.caret != 6) rc = 4;
 
-    if (!xie_ed_undo(&ed)) rc = 3;
-    if (!ed_is(&ed, base)) rc = 4;
-    if (ed.caret != 6) rc = 5;
+    size_t back = 0;
+    while (xie_ed_redo(&ed)) back++;
+    if (back != steps) rc = 5;
+    if (!ed_is(&ed, "hello abcdefghijklmnopqrstworld")) rc = 6;
+    if (ed.caret != 26) rc = 7;
 
-    if (!xie_ed_redo(&ed)) rc = 6;
-    if (!ed_is(&ed, "hello abcdefghijklmnopqrstworld")) rc = 7;
-    if (ed.caret != 26) rc = 8;
-
-    /* Criteria 2 and 3: a save point, the title's marker on both sides of it,
-     * and redo walking back to the newest state. */
+    /* Criteria 2 and 3: one character on each side of the save point, so each
+     * action is a single record and the boundaries cannot depend on timing.
+     * The marker must disappear exactly at the save point and come back one
+     * step below it; redo walks back to the newest state. */
     xie_ed_set_text(&ed, base, base_len);
     ed.caret = ed.anchor = 6;
     xie_ed_char(&ed, L'X');
-    xie_ed_char(&ed, L'Y');
 
     /* What a successful Ctrl+S does: the disk now holds these bytes, which are
      * the save point. */
@@ -1133,57 +1142,115 @@ static int xie_smoke_undo(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     saved.fingerprint = xie_doc_fingerprint(ed.buf.data ? ed.buf.data : "", ed.buf.len);
     app_note_written(&doc, &ed, saved);
 
-    ed.caret = ed.anchor = 8;
+    ed.caret = ed.anchor = 7;
     xie_ed_char(&ed, L'A');
-    xie_ed_char(&ed, L'B');
 
     WCHAR title[512];
     xie_doc_set_dirty(&doc, !xie_ed_clean(&ed));
     xie_doc_title(&doc, title, 512);
-    if (!wcsstr(title, L" *")) rc = 9;
+    if (!wcsstr(title, L" *")) rc = 8;
 
-    if (!xie_ed_undo(&ed)) rc = 10;
-    if (!ed_is(&ed, "hello XYworld")) rc = 11;
-    if (ed.caret != 8) rc = 12;
+    if (!xie_ed_undo(&ed)) rc = 9;
+    if (!ed_is(&ed, "hello Xworld")) rc = 10;
+    if (ed.caret != 7) rc = 11;
     xie_doc_set_dirty(&doc, !xie_ed_clean(&ed));
     xie_doc_title(&doc, title, 512);
-    if (xie_doc_dirty(&doc) || wcsstr(title, L" *")) rc = 13; /* at the save point */
+    if (xie_doc_dirty(&doc) || wcsstr(title, L" *")) rc = 12; /* at the save point */
 
-    if (!xie_ed_undo(&ed)) rc = 14;
-    if (!ed_is(&ed, base)) rc = 15;
+    if (!xie_ed_undo(&ed)) rc = 13;
+    if (!ed_is(&ed, base)) rc = 14;
     xie_doc_set_dirty(&doc, !xie_ed_clean(&ed));
     xie_doc_title(&doc, title, 512);
-    if (!wcsstr(title, L" *")) rc = 16; /* one step below the save point */
+    if (!wcsstr(title, L" *")) rc = 15; /* one step below the save point */
 
-    if (!xie_ed_redo(&ed) || !xie_ed_redo(&ed)) rc = 17;
-    if (!ed_is(&ed, "hello XYABworld")) rc = 18;
-    if (ed.caret != 10) rc = 19;
+    if (!xie_ed_redo(&ed) || !xie_ed_redo(&ed)) rc = 16;
+    if (!ed_is(&ed, "hello XAworld")) rc = 17;
+    if (ed.caret != 8) rc = 18;
     xie_doc_set_dirty(&doc, !xie_ed_clean(&ed));
     xie_doc_title(&doc, title, 512);
-    if (!wcsstr(title, L" *")) rc = 20; /* ahead of the save point again */
+    if (!wcsstr(title, L" *")) rc = 19; /* ahead of the save point again */
 
     /* Opening another file must not offer the previous history. */
     xie_ed_set_text(&ed, "next", 4);
-    if (xie_ed_undo(&ed)) rc = 21;
-    if (!ed_is(&ed, "next")) rc = 22;
+    if (xie_ed_undo(&ed)) rc = 20;
+    if (!ed_is(&ed, "next")) rc = 21;
 
     /* An IME commit is its own action: undo takes the committed word back and
-     * leaves the ASCII typed before it alone. */
+     * leaves the ASCII typed before it alone. Both are single records, so this
+     * does not depend on the merge window either. */
     static const WCHAR han[] = { 0x4E2D }; /* 中 */
     xie_ed_set_text(&ed, "x", 1);
     ed.caret = ed.anchor = 1;
     xie_ed_char(&ed, L'y');
     xie_ed_ime_result(&ed, han, 1);
-    if (!ed_is(&ed, "xy\xE4\xB8\xAD")) rc = 23;
-    if (!xie_ed_undo(&ed)) rc = 24;
-    if (!ed_is(&ed, "xy")) rc = 25;
-    if (ed.caret != 2) rc = 26;
-    if (!xie_ed_undo(&ed)) rc = 27;
-    if (!ed_is(&ed, "x")) rc = 28;
+    if (!ed_is(&ed, "xy\xE4\xB8\xAD")) rc = 22;
+    if (!xie_ed_undo(&ed)) rc = 23;
+    if (!ed_is(&ed, "xy")) rc = 24;
+    if (ed.caret != 2) rc = 25;
+    if (!xie_ed_undo(&ed)) rc = 26;
+    if (!ed_is(&ed, "x")) rc = 27;
 
     xie_doc_free(&doc);
     xie_ed_free(&ed);
     if (rc) printf("undo smoke: check %d failed\n", rc);
+    return rc;
+}
+
+/* The save path the window actually runs: app_write_path is what Ctrl+S calls
+ * once the disk check passed, and app_sync_dirty is what every key and undo
+ * calls. They work on the window's globals, so this drives them the same way:
+ * a successful write must mark the save point and clear the title's marker
+ * (criterion 2). Returns 0 on success; the value names the failed check. */
+static int xie_smoke_save_point(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    WCHAR dir[MAX_PATH];
+    WCHAR path[MAX_PATH];
+    if (GetTempPathW(MAX_PATH, dir) == 0 || dir[0] == 0) return 0; /* no temp: skip */
+    _snwprintf(path, MAX_PATH, L"%lsxie-smoke-save-point.md", dir);
+    path[MAX_PATH - 1] = 0;
+    DeleteFileW(path);
+
+    /* A write failure would pop a modal box through app_error, which must not
+     * happen in CI. Probe the directory first and skip, not fail, when the
+     * environment cannot write (same rule as the file round trip). */
+    if (smoke_put(path, "", 0) != 0) return 0;
+    DeleteFileW(path);
+
+    int rc = 0;
+    xie_ed_init(&g.ed, dw, fmt);
+    xie_doc_init(&g.doc);
+    xie_ed_set_text(&g.ed, "draft", 5);
+    xie_doc_opened(&g.doc, L"save-point.md", path, "draft", 5, XIE_EOL_LF,
+                   (xie_disk_state){0, 0, 0});
+
+    g.ed.caret = g.ed.anchor = 5;
+    xie_ed_char(&g.ed, L'!');
+    app_sync_dirty(); /* what WM_CHAR runs after the edit */
+
+    WCHAR title[512];
+    xie_doc_title(&g.doc, title, 512);
+    if (!xie_doc_dirty(&g.doc) || !wcsstr(title, L" *")) rc = 1;
+
+    if (app_write_path(path) != 0) {
+        rc = 2;
+    } else {
+        if (!xie_ed_clean(&g.ed)) rc = 3;
+        xie_doc_title(&g.doc, title, 512);
+        if (xie_doc_dirty(&g.doc) || wcsstr(title, L" *")) rc = 3;
+        if (smoke_expect(path, "draft!", 6) != 0) rc = 4;
+    }
+
+    /* One undo below the save point: dirty again, through the same sync. */
+    if (rc == 0) {
+        if (!xie_ed_undo(&g.ed)) rc = 5;
+        app_sync_dirty();
+        xie_doc_title(&g.doc, title, 512);
+        if (!xie_doc_dirty(&g.doc) || !wcsstr(title, L" *")) rc = 6;
+        if (!ed_is(&g.ed, "draft")) rc = 7;
+    }
+
+    DeleteFileW(path);
+    if (rc) printf("save-point smoke: check %d failed\n", rc);
     return rc;
 }
 
@@ -1284,6 +1351,9 @@ int xie_smoke(void)
 
         /* Ticket #2's acceptance criteria that need the wired editor. */
         if (rc == 0 && xie_smoke_undo(g.dw_factory, g.fmt_body) != 0) rc = 12;
+
+        /* The Ctrl+S bookkeeping itself: write, save point, title marker. */
+        if (rc == 0 && xie_smoke_save_point(g.dw_factory, g.fmt_body) != 0) rc = 13;
 
         xie_ed_free(&ed);
         app_release_all();
