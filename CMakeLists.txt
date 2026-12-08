@@ -11,6 +11,7 @@ endif()
 set(XIE_CORE_SOURCES
   src/core/blocks.c
   src/core/buffer.c
+  src/core/display.c
   src/core/fileio.c
   src/core/document.c
   src/core/undo.c
@@ -20,6 +21,7 @@ add_executable(xie WIN32
   src/app/main.c
   ${XIE_CORE_SOURCES}
   src/ui/editor.c
+  src/ui/preview.c
   src/ui/sysfile.c
   src/ui/window.c
   src/ui/com_guids.c

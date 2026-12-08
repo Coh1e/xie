@@ -7,118 +7,7 @@
 #include <wchar.h>
 
 #include "../core/grow.h"
-
-/* ---------------------------------------------------------------- utf8/utf16 */
-
-static size_t seq_len(const char *s, size_t n, size_t i)
-{
-    unsigned char c = (unsigned char)s[i];
-    size_t l;
-    if (c < 0x80)
-        l = 1;
-    else if ((c & 0xE0) == 0xC0)
-        l = 2;
-    else if ((c & 0xF0) == 0xE0)
-        l = 3;
-    else if ((c & 0xF8) == 0xF0)
-        l = 4;
-    else
-        l = 1;
-    if (i + l > n) l = 1;
-    return l;
-}
-
-static size_t u16_of_byte(const char *s, size_t n, size_t off)
-{
-    size_t i = 0, u = 0;
-    if (off > n) off = n;
-    while (i < off) {
-        size_t l = seq_len(s, n, i);
-        u += (l == 4) ? 2u : 1u;
-        i += l;
-    }
-    return u;
-}
-
-static size_t byte_of_u16(const char *s, size_t n, size_t u16idx)
-{
-    size_t i = 0, u = 0;
-    while (i < n && u < u16idx) {
-        size_t l = seq_len(s, n, i);
-        u += (l == 4) ? 2u : 1u;
-        i += l;
-    }
-    return i;
-}
-
-static size_t utf8_to_utf16(const char *s, size_t n, WCHAR *out, size_t cap)
-{
-    size_t i = 0, o = 0;
-    while (i < n) {
-        unsigned char c = (unsigned char)s[i];
-        size_t l = seq_len(s, n, i);
-        unsigned int cp;
-        if (l == 1)
-            cp = c;
-        else if (l == 2)
-            cp = ((unsigned)(c & 0x1F) << 6) | ((unsigned char)s[i + 1] & 0x3Fu);
-        else if (l == 3)
-            cp = ((unsigned)(c & 0x0F) << 12) | (((unsigned char)s[i + 1] & 0x3Fu) << 6) |
-                 ((unsigned char)s[i + 2] & 0x3Fu);
-        else
-            cp = ((unsigned)(c & 0x07) << 18) | (((unsigned char)s[i + 1] & 0x3Fu) << 12) |
-                 (((unsigned char)s[i + 2] & 0x3Fu) << 6) | ((unsigned char)s[i + 3] & 0x3Fu);
-
-        if (cp >= 0x10000u) {
-            if (o + 2 > cap) break;
-            cp -= 0x10000u;
-            out[o++] = (WCHAR)(0xD800u + (cp >> 10));
-            out[o++] = (WCHAR)(0xDC00u + (cp & 0x3FFu));
-        } else {
-            if (o + 1 > cap) break;
-            out[o++] = (WCHAR)cp;
-        }
-        i += l;
-    }
-    return o;
-}
-
-static size_t utf16_to_utf8(const WCHAR *w, size_t n, char *out, size_t cap)
-{
-    size_t i = 0, o = 0;
-    while (i < n) {
-        unsigned int cp = w[i++];
-        if (cp >= 0xD800u && cp <= 0xDBFFu && i < n && w[i] >= 0xDC00u && w[i] <= 0xDFFFu) {
-            cp = 0x10000u + ((cp - 0xD800u) << 10) + (w[i] - 0xDC00u);
-            i++;
-        }
-        unsigned char b[4];
-        size_t l;
-        if (cp < 0x80u) {
-            b[0] = (unsigned char)cp;
-            l = 1;
-        } else if (cp < 0x800u) {
-            b[0] = (unsigned char)(0xC0u | (cp >> 6));
-            b[1] = (unsigned char)(0x80u | (cp & 0x3Fu));
-            l = 2;
-        } else if (cp < 0x10000u) {
-            b[0] = (unsigned char)(0xE0u | (cp >> 12));
-            b[1] = (unsigned char)(0x80u | ((cp >> 6) & 0x3Fu));
-            b[2] = (unsigned char)(0x80u | (cp & 0x3Fu));
-            l = 3;
-        } else {
-            b[0] = (unsigned char)(0xF0u | (cp >> 18));
-            b[1] = (unsigned char)(0x80u | ((cp >> 12) & 0x3Fu));
-            b[2] = (unsigned char)(0x80u | ((cp >> 6) & 0x3Fu));
-            b[3] = (unsigned char)(0x80u | (cp & 0x3Fu));
-            l = 4;
-        }
-        if (o + l > cap) break;
-        memcpy(out + o, b, l);
-        o += l;
-    }
-    return o;
-}
+#include "utf8.h"
 
 /* ------------------------------------------------------------------- lines */
 
@@ -192,6 +81,7 @@ static void ed_reindex(xie_editor *e)
     e->nlines = idx;
     e->blocks_stale = 1;
     e->vis_stale = 1;
+    e->revision++;
 }
 
 static size_t ed_line_of(const xie_editor *e, size_t byte)
@@ -720,6 +610,61 @@ void xie_ed_viewport(xie_editor *e, float w, float h)
         if (e->composing) ed_build_comp_layout(e);
         e->vis_stale = 1;
     }
+}
+
+/* The viewport top as (block index, fraction into that block's height). The
+ * preview keeps the same pair, so a toggle copies one to the other (ADR-0012).
+ * Unmeasured wrapped lines contribute estimates, but both views use the same
+ * block boundaries, which is the alignment contract. */
+void xie_ed_view_anchor(xie_editor *e, size_t *block_index, float *frac)
+{
+    if (block_index) *block_index = 0;
+    if (frac) *frac = 0.0f;
+
+    size_t nblocks = xie_ed_block_count(e);
+    if (e->nlines == 0 || nblocks == 0) return;
+
+    int vline = (int)(e->scroll / e->line_h);
+    if (vline < 0) vline = 0;
+    size_t li = ed_settle_line(e, vline);
+    const xie_block *b = xie_block_at_line(&e->blocks, li);
+    if (!b) return;
+
+    size_t index = (size_t)(b - e->blocks.items);
+    float top = ed_line_top(e, b->first_line);
+    float bottom = ed_line_top(e, b->last_line + 1);
+    float f = 0.0f;
+    if (bottom > top) f = (e->scroll - top) / (bottom - top);
+    if (f < 0.0f) f = 0.0f;
+    if (f > 1.0f) f = 1.0f;
+
+    if (block_index) *block_index = index;
+    if (frac) *frac = f;
+}
+
+void xie_ed_set_view_anchor(xie_editor *e, size_t block_index, float frac)
+{
+    size_t nblocks = xie_ed_block_count(e);
+    if (nblocks == 0 || block_index >= nblocks) return;
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+
+    const xie_block *b = &e->blocks.items[block_index];
+    float top = ed_line_top(e, b->first_line);
+    float bottom = ed_line_top(e, b->last_line + 1);
+    e->scroll = top + (bottom - top) * frac;
+
+    float total = (float)xie_ed_visual_before(e, e->nlines) * e->line_h;
+    float max_scroll = total - e->view_h;
+    if (max_scroll < 0.0f) max_scroll = 0.0f;
+    if (e->scroll > max_scroll) e->scroll = max_scroll;
+    if (e->scroll < 0.0f) e->scroll = 0.0f;
+}
+
+IDWriteTextFormat *xie_ed_format(const xie_editor *e, xie_text_style style)
+{
+    if (!e) return NULL;
+    return ed_style_format(e, style);
 }
 
 /* ------------------------------------------------------------------- caret */
@@ -1306,6 +1251,12 @@ const xie_block *xie_ed_block_at(xie_editor *e, size_t index)
 {
     if (xie_ed_block_count(e) <= index) return NULL;
     return &e->blocks.items[index];
+}
+
+const xie_blocks *xie_ed_blocks(xie_editor *e)
+{
+    (void)xie_ed_block_count(e);
+    return &e->blocks;
 }
 
 xie_text_style xie_ed_line_style(xie_editor *e, size_t index)

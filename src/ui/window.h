@@ -23,6 +23,7 @@ typedef struct {
     long sel_a;          /* selection anchor in bytes, -1 = leave default */
     long sel_b;          /* selection caret in bytes, -1 = leave default */
     float scroll;        /* scroll offset in DIPs, < 0 = leave default */
+    int preview;         /* 1 = render the preview instead of the source view */
 } xie_shot_ops;
 
 int xie_shot(const char *path, const xie_shot_ops *ops);

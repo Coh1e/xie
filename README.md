@@ -30,8 +30,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\check.ps1   # 构建 +
 git config core.hooksPath .githooks                                   # 让 pre-commit 跑 -Fast
 ```
 
-`--shot out.png [--file doc.md]` 会把一帧渲染成 PNG，便于不看屏幕就核对绘制结果
-（`--file` 渲染任意文档）。验收截图提交在 [`docs/shots/`](docs/shots/)。
+`--shot out.png [--file doc.md] [--preview]` 会把一帧渲染成 PNG，便于不看屏幕就核对绘制结果
+（`--file` 渲染任意文档，`--preview` 渲染预览）。验收截图提交在 [`docs/shots/`](docs/shots/)。
 
 ## 运行
 
@@ -39,6 +39,8 @@ git config core.hooksPath .githooks                                   # 让 pre-
 build\xie.exe            # 窗口
 build\xie.exe --smoke    # 无窗口自检：建 D2D/DWrite 设备并排版一段文本，返回 0 即通过
 ```
+
+`Ctrl+E` 在当前区域切换源码 / 预览；预览只读，滚动位置按块锚点与源码同步（ADR-0012）。
 
 ## 当前状态
 
@@ -50,10 +52,13 @@ build\xie.exe --smoke    # 无窗口自检：建 D2D/DWrite 设备并排版一�
 ```
 src/core/buffer.c       文本缓冲（纯 C，无 Windows 依赖）
 src/core/blocks.c       块扫描器（平铺全文的块表，ADR-0007）
+src/core/display.c      显示模型：块表 → 预览行 / 表格单元格（纯 C，ADR-0012）
 src/core/fileio.c       文件字节 ↔ 缓冲文本：BOM、行尾风格（纯 C，ADR-0008）
 src/core/document.c     当前文件：路径、脏标记、冲突判定、标题（纯 C）
 src/core/undo.c         撤销/重做：反向补丁、动作合并、保存点（纯 C，ADR-0009）
-src/ui/editor.c         光标、选区、剪贴板、IME、UTF-8↔UTF-16、绘制
+src/ui/editor.c         光标、选区、剪贴板、IME、UTF-8↔UTF-16、源码绘制
+src/ui/preview.c        预览：排版、块高、块锚点滚动、D2D 绘制（ADR-0012）
+src/ui/utf8.h           编辑器与预览共用的 UTF-8 ↔ UTF-16 助手
 src/ui/sysfile.c        文件对话框、读盘、原子写（Win32）
 src/ui/window.c         Win32 窗口、消息循环、IME 管道、D2D 资源、打开/保存命令
 src/app/main.c          入口、DPI 感知、--smoke 分派

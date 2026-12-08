@@ -2,6 +2,7 @@
  * Console program: exit code 0 = all passed. No Windows UI, no DWrite. */
 #include "core/blocks.h"
 #include "core/buffer.h"
+#include "core/display.h"
 #include "core/document.h"
 #include "core/fileio.h"
 #include "core/undo.h"
@@ -162,6 +163,367 @@ static void test_list_marker(void)
         begin = end + 1;
     }
     xie_blocks_free(&b);
+}
+
+/* Row markers are stripped by the display model before drawing (ADR-0012).
+ * These are the same rules the scanner classifies with, tested from the row's
+ * side: an opening '#' run, a '>' and at most one space, a fence. */
+static void test_row_markers(void)
+{
+    size_t start = 999, end = 999;
+
+    CHECK(xie_heading_parse("# t", 3, &start, &end) == 1, "h1 parses");
+    CHECK(start == 2 && end == 3, "h1 text starts after '# '");
+    CHECK(xie_heading_parse("##  t", 5, &start, &end) == 2, "h2 parses");
+    CHECK(start == 4 && end == 5, "h2 text starts after the spaces");
+    CHECK(xie_heading_parse("  ### t", 7, &start, &end) == 3, "indented heading parses");
+    CHECK(start == 6 && end == 7, "indented heading text range");
+    CHECK(xie_heading_parse("####### t", 9, &start, &end) == 0, "seven hashes is not a heading");
+    CHECK(xie_heading_parse("#t", 2, &start, &end) == 0, "a hash without a space is text");
+    CHECK(xie_heading_parse("    # t", 7, &start, &end) == 0, "four columns of indent is text");
+    CHECK(xie_heading_parse("> # t", 5, &start, &end) == 0, "a quoted hash is not a heading");
+    CHECK(xie_heading_parse("#", 1, &start, &end) == 1, "an empty h1 parses");
+    CHECK(start == 1 && end == 1, "an empty h1 has an empty text range");
+    CHECK(xie_heading_parse("## ", 3, &start, &end) == 2, "a trailing space h2 parses");
+    CHECK(start == 3 && end == 3, "marker and text do not overlap");
+
+    /* Optional closing sequence: only when a space separates it from the text,
+     * and never the opening run. */
+    CHECK(xie_heading_parse("## title ##", 11, &start, &end) == 2, "closed heading parses");
+    CHECK(start == 3 && end == 8, "closing hashes are not text");
+    CHECK(xie_heading_parse("## title#", 10, &start, &end) == 2, "a glued hash stays text");
+    CHECK(start == 3 && end == 10, "a glued hash is part of the text");
+    CHECK(xie_heading_parse("## ###", 6, &start, &end) == 2, "a closing-only heading parses");
+    CHECK(start == 3 && end == 3, "a closing-only heading has no text");
+    CHECK(xie_heading_parse("## t ###   ", 11, &start, &end) == 2, "trailing spaces are stripped");
+    CHECK(start == 3 && end == 4, "trailing spaces are not text");
+
+    CHECK(xie_quote_marker_len("> x", 3) == 2, "quote marker takes one space");
+    CHECK(xie_quote_marker_len(">x", 2) == 1, "a quote without a space still has text");
+    CHECK(xie_quote_marker_len(">  x", 4) == 2, "only one space belongs to the marker");
+    CHECK(xie_quote_marker_len("  > x", 5) == 4, "quote marker includes its indent");
+    CHECK(xie_quote_marker_len(">", 1) == 1, "an empty quote has a marker");
+    CHECK(xie_quote_marker_len("    > x", 7) == 0, "four columns is not a quote");
+    CHECK(xie_quote_marker_len("# > x", 5) == 0, "a quoted arrow is not a quote");
+
+    CHECK(xie_fence_open("```c", 4) == '`', "backtick fence opens");
+    CHECK(xie_fence_open("~~~", 3) == '~', "tilde fence opens");
+    CHECK(xie_fence_open("  ```", 5) == '`', "indented fence opens");
+    CHECK(xie_fence_open("```", 3) == '`', "a bare fence opens");
+    CHECK(xie_fence_open("``", 2) == 0, "two backticks is text");
+    CHECK(xie_fence_open("    ```", 7) == 0, "four columns of indent is text");
+    CHECK(xie_fence_open("``` x ```", 9) == '`', "a fence opens on its first run");
+    CHECK(xie_fence_close("```", 3, '`') == 1, "a bare fence closes");
+    CHECK(xie_fence_close("```   ", 6, '`') == 1, "a fence closes with trailing spaces");
+    CHECK(xie_fence_close("```c", 4, '`') == 0, "a fence with an info string does not close");
+    CHECK(xie_fence_close("~~~", 3, '`') == 0, "a fence closes only on its own marker");
+}
+
+/* The display model is what the preview draws: one display block per source
+ * block, source markers stripped, tables split into cells (ADR-0012). The
+ * counts are checked because a preview block index doubles as a scroll anchor
+ * for the source view. */
+static int row_text_is(const xie_display_row *r, const char *want)
+{
+    return r && r->text && strcmp(r->text, want) == 0;
+}
+
+static const xie_display_run *row_run(const xie_display_row *r, unsigned int any_style)
+{
+    if (!r) return NULL;
+    for (size_t i = 0; i < r->nruns; i++) {
+        if ((r->runs[i].style & any_style) != 0) return &r->runs[i];
+    }
+    return NULL;
+}
+
+static void test_display_model(void)
+{
+    static const char doc[] = "# Title ##\n"
+                              "\n"
+                              "first line\n"
+                              "second line\n"
+                              "\n"
+                              "> quoted\n"
+                              "> again\n"
+                              "\n"
+                              "- alpha\n"
+                              "- [ ] todo\n"
+                              "- [x] done\n"
+                              "\n"
+                              "```c\n"
+                              "int x = 1;\n"
+                              "\n"
+                              "```\n"
+                              "\n"
+                              "| a | b |\n"
+                              "|---|:--:|\n"
+                              "| 1 | 2 |\n"
+                              "\n"
+                              "---\n";
+
+    xie_blocks blocks;
+    xie_blocks_init(&blocks);
+    CHECK(xie_blocks_build(&blocks, doc, sizeof(doc) - 1) == 0, "build display fixture blocks");
+
+    xie_display d;
+    xie_display_init(&d);
+    CHECK(xie_display_build(&d, doc, sizeof(doc) - 1, &blocks) == 0, "build display model");
+    CHECK(d.count == blocks.count, "one display block per source block");
+    CHECK(blocks.count == 13, "fixture has the expected block count");
+
+    /* Blocks are parsed on demand, not during build. */
+    CHECK(d.count == 13 && d.blocks[0].parsed == 0, "rows are not parsed by build");
+    const xie_display_block *b0 = xie_display_ready(&d, 0);
+    CHECK(b0 != NULL && b0->parsed == 1, "ready parses a block once");
+    CHECK(xie_display_ready(&d, d.count) == NULL, "ready rejects an out-of-range index");
+
+    /* Heading: marker and closing hashes are stripped, level is kept. */
+    CHECK(b0 && b0->nrows == 1, "a heading is one row");
+    CHECK(b0 && b0->rows[0].kind == XIE_ROW_HEADING && b0->rows[0].level == 1,
+          "heading row keeps its level");
+    CHECK(b0 && row_text_is(&b0->rows[0], "Title"), "heading text drops the markers");
+
+    /* Paragraph and quote rows join their source lines with a space. */
+    const xie_display_block *b2 = xie_display_ready(&d, 2);
+    CHECK(b2 && b2->kind == XIE_BLOCK_PARAGRAPH && b2->nrows == 1, "paragraph is one row");
+    CHECK(b2 && row_text_is(&b2->rows[0], "first line second line"), "paragraph lines join");
+    const xie_display_block *b4 = xie_display_ready(&d, 4);
+    CHECK(b4 && b4->nrows == 1 && b4->rows[0].kind == XIE_ROW_QUOTE, "quote is one row");
+    CHECK(b4 && row_text_is(&b4->rows[0], "quoted again"), "quote markers are stripped");
+
+    /* List: one row per item, with task state from the checkbox marker. */
+    const xie_display_block *b6 = xie_display_ready(&d, 6);
+    CHECK(b6 && b6->nrows == 3, "three list items");
+    CHECK(b6 && b6->rows[0].kind == XIE_ROW_LIST && b6->rows[0].marker == XIE_LIST_BULLET,
+          "bullet item");
+    CHECK(b6 && row_text_is(&b6->rows[0], "alpha"), "item text drops the marker");
+    CHECK(b6 && b6->rows[1].kind == XIE_ROW_TASK && b6->rows[1].checked == 0, "unchecked task");
+    CHECK(b6 && row_text_is(&b6->rows[1], "todo"), "task text drops the checkbox");
+    CHECK(b6 && b6->rows[2].kind == XIE_ROW_TASK && b6->rows[2].checked == 1, "checked task");
+    CHECK(b6 && row_text_is(&b6->rows[2], "done"), "checked task text");
+
+    /* Code: fence lines are not rows, inner lines keep their bytes (including
+     * an empty line), and no inline scanning happens. */
+    const xie_display_block *b8 = xie_display_ready(&d, 8);
+    CHECK(b8 && b8->nrows == 2, "fence lines are not display rows");
+    CHECK(b8 && b8->rows[0].kind == XIE_ROW_CODE && row_text_is(&b8->rows[0], "int x = 1;"),
+          "code line is verbatim");
+    CHECK(b8 && b8->rows[1].kind == XIE_ROW_CODE && row_text_is(&b8->rows[1], ""),
+          "an empty code line is still a row");
+
+    /* Table: delimiter row dropped, cells split, alignments kept. */
+    const xie_display_block *b10 = xie_display_ready(&d, 10);
+    CHECK(b10 && b10->nrows == 2, "table header and one body row");
+    CHECK(b10 && b10->rows[0].kind == XIE_ROW_TABLE && b10->rows[0].header == 1,
+          "first table row is the header");
+    CHECK(b10 && b10->rows[0].ncells == 2, "two columns");
+    CHECK(b10 && b10->rows[0].ncells == 2 && strcmp(b10->rows[0].cells[0].text, "a") == 0 &&
+              strcmp(b10->rows[0].cells[1].text, "b") == 0,
+          "header cells");
+    CHECK(b10 && b10->rows[0].cells[0].align == XIE_ALIGN_LEFT, "left column alignment");
+    CHECK(b10 && b10->rows[0].cells[1].align == XIE_ALIGN_CENTER, "centre column alignment");
+    CHECK(b10 && b10->rows[1].header == 0 && b10->rows[1].ncells == 2 &&
+              strcmp(b10->rows[1].cells[0].text, "1") == 0 &&
+              strcmp(b10->rows[1].cells[1].text, "2") == 0,
+          "body cells");
+    CHECK(b10 && b10->rows[0].cells[0].nruns > 0 &&
+              (b10->rows[0].cells[0].runs[0].style & XIE_RUN_STRONG) != 0,
+          "header cells are strong");
+
+    /* Blank and thematic break rows carry no text. */
+    const xie_display_block *b1 = xie_display_ready(&d, 1);
+    CHECK(b1 && b1->nrows == 1 && b1->rows[0].kind == XIE_ROW_BLANK, "blank row");
+    CHECK(b1 && b1->rows[0].text == NULL && b1->rows[0].len == 0, "blank row has no text");
+    const xie_display_block *b12 = xie_display_ready(&d, 12);
+    CHECK(b12 && b12->nrows == 1 && b12->rows[0].kind == XIE_ROW_RULE, "rule row");
+
+    /* Every row's source range stays inside its block, and every non-empty
+     * block has at least one row. A preview that lost a block's text would
+     * leave a hole nobody can click or scroll to. */
+    for (size_t i = 0; i < d.count; i++) {
+        const xie_display_block *blk = xie_display_ready(&d, i);
+        CHECK(blk != NULL, "every block parses");
+        if (!blk) continue;
+        CHECK(blk->src_start == blocks.items[i].start && blk->src_end == blocks.items[i].end,
+              "display block keeps the source range");
+        for (size_t r = 0; r < blk->nrows; r++) {
+            CHECK(blk->rows[r].src_start >= blk->src_start && blk->rows[r].src_end <= blk->src_end,
+                  "row source range stays inside the block");
+            CHECK(blk->rows[r].src_start <= blk->rows[r].src_end, "row source range is ordered");
+        }
+    }
+
+    xie_display_free(&d);
+    xie_blocks_free(&blocks);
+    CHECK(d.count == 0 && d.blocks == NULL, "free clears the model");
+}
+
+/* Edge shapes the fixtures above do not cover: an empty fenced block, an
+ * unclosed fence, ordered markers, a table without outer pipes, and a heading
+ * with no text. */
+static void test_display_edges(void)
+{
+    xie_blocks blocks;
+    xie_blocks_init(&blocks);
+    xie_display d;
+    xie_display_init(&d);
+
+    static const char empty_code[] = "```\n```\n";
+    CHECK(xie_blocks_build(&blocks, empty_code, sizeof(empty_code) - 1) == 0, "empty code blocks");
+    CHECK(xie_display_build(&d, empty_code, sizeof(empty_code) - 1, &blocks) == 0,
+          "empty code model");
+    const xie_display_block *b = xie_display_ready(&d, 0);
+    CHECK(b && b->kind == XIE_BLOCK_CODE && b->nrows == 0, "an empty fence pair has no rows");
+
+    static const char unclosed[] = "```\ncode\n";
+    CHECK(xie_blocks_build(&blocks, unclosed, sizeof(unclosed) - 1) == 0, "unclosed fence blocks");
+    CHECK(xie_display_build(&d, unclosed, sizeof(unclosed) - 1, &blocks) == 0,
+          "unclosed fence model");
+    b = xie_display_ready(&d, 0);
+    CHECK(b && b->nrows == 1 && row_text_is(&b->rows[0], "code"), "unclosed fence keeps its code");
+
+    static const char ordered[] = "3. three\n  1) one\n";
+    CHECK(xie_blocks_build(&blocks, ordered, sizeof(ordered) - 1) == 0, "ordered blocks");
+    CHECK(xie_display_build(&d, ordered, sizeof(ordered) - 1, &blocks) == 0, "ordered model");
+    b = xie_display_ready(&d, 0);
+    CHECK(b && b->nrows == 2, "two ordered items");
+    CHECK(b && b->rows[0].marker == XIE_LIST_ORDERED && b->rows[0].number == 3,
+          "ordered marker keeps its number");
+    CHECK(b && b->rows[1].number == 1 && b->rows[1].indent == 2, "ordered indent is columns");
+
+    static const char pipe_table[] = "a | b\n--- | ---\nc | d\n";
+    CHECK(xie_blocks_build(&blocks, pipe_table, sizeof(pipe_table) - 1) == 0, "pipe table blocks");
+    CHECK(xie_display_build(&d, pipe_table, sizeof(pipe_table) - 1, &blocks) == 0,
+          "pipe table model");
+    b = xie_display_ready(&d, 0);
+    CHECK(b && b->nrows == 2, "outer pipes are optional");
+    CHECK(b && b->rows[0].ncells == 2 && strcmp(b->rows[0].cells[0].text, "a") == 0,
+          "pipe-less header cells");
+    CHECK(b && b->rows[1].ncells == 2 && strcmp(b->rows[1].cells[1].text, "d") == 0,
+          "pipe-less body cells");
+
+    static const char empty_heading[] = "## \n";
+    CHECK(xie_blocks_build(&blocks, empty_heading, sizeof(empty_heading) - 1) == 0,
+          "empty heading");
+    CHECK(xie_display_build(&d, empty_heading, sizeof(empty_heading) - 1, &blocks) == 0,
+          "empty heading model");
+    b = xie_display_ready(&d, 0);
+    CHECK(b && b->nrows == 1 && b->rows[0].kind == XIE_ROW_HEADING, "empty heading is a row");
+    CHECK(b && b->rows[0].text && b->rows[0].len == 0, "empty heading has empty text");
+
+    /* A table header with fewer cells than a body row: the extra body cell is
+     * dropped, so every row of the block has the same column count. */
+    static const char ragged[] = "| a |\n|---|\n| 1 | 2 |\n";
+    CHECK(xie_blocks_build(&blocks, ragged, sizeof(ragged) - 1) == 0, "ragged table blocks");
+    CHECK(xie_display_build(&d, ragged, sizeof(ragged) - 1, &blocks) == 0, "ragged table model");
+    b = xie_display_ready(&d, 0);
+    CHECK(b && b->nrows == 2 && b->rows[1].ncells == 1, "columns follow the header");
+
+    xie_display_free(&d);
+    xie_blocks_free(&blocks);
+}
+
+/* Inline markers become runs on the display text; unclosed markers stay text. */
+static void test_display_inline_runs(void)
+{
+    static const char doc[] = "**bold** *it* `code` [site](https://x) ~~gone~~ \\*lit\\*\n";
+    xie_blocks blocks;
+    xie_blocks_init(&blocks);
+    xie_display d;
+    xie_display_init(&d);
+    CHECK(xie_blocks_build(&blocks, doc, sizeof(doc) - 1) == 0, "inline fixture blocks");
+    CHECK(xie_display_build(&d, doc, sizeof(doc) - 1, &blocks) == 0, "inline fixture model");
+
+    const xie_display_block *b = xie_display_ready(&d, 0);
+    CHECK(b != NULL && b->nrows == 1, "inline fixture is one row");
+    const xie_display_row *r = b ? &b->rows[0] : NULL;
+    CHECK(r && row_text_is(r, "bold it code site gone *lit*"), "inline markers are stripped");
+
+    const xie_display_run *strong = row_run(r, XIE_RUN_STRONG);
+    CHECK(strong && strong->start == 0 && strong->len == 4, "strong run covers bold");
+    const xie_display_run *emph = row_run(r, XIE_RUN_EMPH);
+    CHECK(emph && emph->start == 5 && emph->len == 2, "emphasis run covers it");
+    const xie_display_run *code = row_run(r, XIE_RUN_CODE);
+    CHECK(code && code->start == 8 && code->len == 4, "code run covers code");
+    const xie_display_run *link = row_run(r, XIE_RUN_LINK);
+    CHECK(link && link->start == 13 && link->len == 4, "link run covers the label only");
+    const xie_display_run *strike = row_run(r, XIE_RUN_STRIKE);
+    CHECK(strike && strike->start == 18 && strike->len == 4, "strike run covers gone");
+    CHECK(strstr(r ? r->text : "", "\\") == NULL, "escapes are consumed");
+
+    /* Nested emphasis: the parent run covers the child, and both apply. */
+    static const char nested[] = "**bold *it* here**\n";
+    CHECK(xie_blocks_build(&blocks, nested, sizeof(nested) - 1) == 0, "nested blocks");
+    CHECK(xie_display_build(&d, nested, sizeof(nested) - 1, &blocks) == 0, "nested model");
+    b = xie_display_ready(&d, 0);
+    r = b ? &b->rows[0] : NULL;
+    CHECK(r && row_text_is(r, "bold it here"), "nested markers are stripped");
+    strong = row_run(r, XIE_RUN_STRONG);
+    emph = row_run(r, XIE_RUN_EMPH);
+    CHECK(strong && strong->start == 0 && strong->len == 12, "outer strong covers the whole run");
+    CHECK(emph && emph->start == 5 && emph->len == 2, "inner emphasis stays a run");
+
+    /* Unclosed markers are literal text, not swallowed. */
+    static const char unclosed[] = "**open\n";
+    CHECK(xie_blocks_build(&blocks, unclosed, sizeof(unclosed) - 1) == 0, "unclosed blocks");
+    CHECK(xie_display_build(&d, unclosed, sizeof(unclosed) - 1, &blocks) == 0, "unclosed model");
+    b = xie_display_ready(&d, 0);
+    CHECK(b && row_text_is(&b->rows[0], "**open"), "an unclosed marker stays literal");
+
+    /* A code span eats emphasis markers inside it. */
+    static const char span[] = "`*x*`\n";
+    CHECK(xie_blocks_build(&blocks, span, sizeof(span) - 1) == 0, "code span blocks");
+    CHECK(xie_display_build(&d, span, sizeof(span) - 1, &blocks) == 0, "code span model");
+    b = xie_display_ready(&d, 0);
+    r = b ? &b->rows[0] : NULL;
+    CHECK(r && row_text_is(r, "*x*"), "a code span keeps its asterisks");
+    CHECK(row_run(r, XIE_RUN_EMPH) == NULL, "no emphasis inside a code span");
+    CHECK(row_run(r, XIE_RUN_CODE) != NULL, "the span is a code run");
+
+    xie_display_free(&d);
+    xie_blocks_free(&blocks);
+}
+
+/* Block hashes let the renderer keep layouts for unchanged blocks. The hash must
+ * follow the block's bytes: same text means same hash, an edit in one paragraph
+ * leaves every other block alone. */
+static void test_display_hashes(void)
+{
+    static const char before[] = "alpha\n\nbeta\n\ngamma\n";
+    static const char after[] = "alpha\n\nBETA\n\ngamma\n";
+
+    xie_blocks blocks;
+    xie_blocks_init(&blocks);
+    xie_display d;
+    xie_display_init(&d);
+    CHECK(xie_blocks_build(&blocks, before, sizeof(before) - 1) == 0, "hash blocks before");
+    CHECK(xie_display_build(&d, before, sizeof(before) - 1, &blocks) == 0, "hash model before");
+    CHECK(d.count == 5, "hash fixture has five blocks");
+    uint32_t hashes[5] = {0};
+    for (size_t i = 0; i < 5 && i < d.count; i++) hashes[i] = d.blocks[i].hash;
+
+    CHECK(xie_blocks_build(&blocks, after, sizeof(after) - 1) == 0, "hash blocks after");
+    CHECK(xie_display_build(&d, after, sizeof(after) - 1, &blocks) == 0, "hash model after");
+    CHECK(d.count == 5, "the edit did not change the block count");
+    CHECK(d.count == 5 && d.blocks[0].hash == hashes[0], "an untouched block keeps its hash");
+    CHECK(d.count == 5 && d.blocks[2].hash != hashes[2], "the edited block's hash changes");
+    CHECK(d.count == 5 && d.blocks[4].hash == hashes[4], "the block after it keeps its hash");
+
+    const xie_display_block *b = xie_display_ready(&d, 2);
+    CHECK(b && row_text_is(&b->rows[0], "BETA"), "the rebuilt row shows the edit");
+
+    xie_display_free(&d);
+    xie_blocks_free(&blocks);
+
+    /* Empty input is a valid model with no blocks. */
+    xie_blocks empty;
+    xie_blocks_init(&empty);
+    CHECK(xie_blocks_build(&empty, "", 0) == 0, "empty hash blocks");
+    CHECK(xie_display_build(&d, "", 0, &empty) == 0, "empty hash model");
+    CHECK(d.count == 0 && xie_display_ready(&d, 0) == NULL, "empty model has no blocks");
+    xie_display_free(&d);
+    xie_blocks_free(&empty);
 }
 
 /* The renderer resolves a line's style through xie_block_at_line; the wrong
@@ -1325,6 +1687,11 @@ int main(void)
     test_kinds();
     test_heading_levels();
     test_list_marker();
+    test_row_markers();
+    test_display_model();
+    test_display_edges();
+    test_display_inline_runs();
+    test_display_hashes();
     test_block_at_line();
     test_grouping();
     test_coverage_samples();

@@ -49,6 +49,27 @@ int xie_blocks_build(xie_blocks *b, const char *text, size_t len);
  * table groups the lines; the renderer colors each line's own marker. */
 size_t xie_list_marker_len(const char *text, size_t len);
 
+/* Row-marker helpers: the display model strips these prefixes (ADR-0012) and
+ * the scanner classifies with the same rules, so the preview and the editor
+ * cannot disagree about where a line's text starts. Each takes one line
+ * without its trailing newline. */
+
+/* Parse an ATX heading line: level 1..6 and the text range [*start, *end) after
+ * the opening '#' run and before an optional closing '#' run. Returns 0 when
+ * the line is not a heading. The display model strips the marker through this
+ * same rule (ADR-0012). */
+int xie_heading_parse(const char *text, size_t len, size_t *start, size_t *end);
+
+/* Bytes of a blockquote marker: up to three columns of indent, '>' and at most
+ * one space. 0 when the line is not a quote. */
+size_t xie_quote_marker_len(const char *text, size_t len);
+
+/* Fence marker character ('`' or '~') when the line opens a fenced code block,
+ * 0 when it does not. xie_fence_close answers the closing line for that
+ * marker. */
+char xie_fence_open(const char *text, size_t len);
+int xie_fence_close(const char *text, size_t len, char marker);
+
 /* The block that owns a line, or NULL when the table is empty or the line is
  * past its end. Blocks tile the lines in order, so this is a binary search. */
 const xie_block *xie_block_at_line(const xie_blocks *b, size_t line);

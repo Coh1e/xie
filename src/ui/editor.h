@@ -61,6 +61,7 @@ typedef struct {
     xie_blocks blocks; /* block table, rebuilt lazily after edits */
     int blocks_stale;
     size_t lines_rebuilt; /* how many line layouts have been built */
+    size_t revision;      /* bumped by every text change; preview tracks it */
 
     xie_undo undo; /* reverse-patch history; the save point lives here */
     float layout_width;
@@ -121,6 +122,16 @@ void xie_ed_undo_depth(const xie_editor *e, size_t *undoable, size_t *redoable);
 
 void xie_ed_viewport(xie_editor *e, float w, float h);
 
+/* The viewport top as a block anchor: block index + fraction into that block's
+ * height. The preview implements the same pair, so toggling views (and syncing
+ * their scroll) is just copying it across (ADR-0012). */
+void xie_ed_view_anchor(xie_editor *e, size_t *block_index, float *frac);
+void xie_ed_set_view_anchor(xie_editor *e, size_t block_index, float frac);
+
+/* The DWrite format a text style is laid out in; the preview reuses these
+ * instead of building a second set (ADR-0012). */
+IDWriteTextFormat *xie_ed_format(const xie_editor *e, xie_text_style style);
+
 /* The brushes structural styling draws with. The host owns them: D2D brushes
  * belong to one render target and die with it. */
 typedef struct {
@@ -165,6 +176,7 @@ int xie_ed_sel_rects_for_view(xie_editor *e); /* test seam */
 /* Block table access (built lazily; safe to call at any time). */
 size_t xie_ed_block_count(xie_editor *e);
 const xie_block *xie_ed_block_at(xie_editor *e, size_t index); /* test seam */
+const xie_blocks *xie_ed_blocks(xie_editor *e);
 
 /* The text style a line is laid out in, resolved from the block it belongs to.
  * Test seam: paint resolves the same way across the visible range. */

@@ -64,6 +64,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 
         /* Optional state: --file <path> --text <utf8> --type <utf8>
          *                 --compose <utf8> --select <a>,<b> --scroll <dips>
+         *                 --preview
          * --file wins over --text: a document wins over literal text. */
         static char text[2048];
         static char typed[512];
@@ -73,6 +74,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         ops.sel_a = -1;
         ops.sel_b = -1;
         ops.scroll = -1.0f;
+        ops.preview = 0;
         ops.file = NULL;
         ops.text = NULL;
         ops.type = NULL;
@@ -109,6 +111,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
                 float s = -1.0f;
                 if (swscanf(p + 8, L" %f", &s) == 1) ops.scroll = s;
                 while (*p && *p != L' ') p++;
+            } else if (wcsncmp(p, L"--preview", 9) == 0) {
+                ops.preview = 1;
+                p += 9;
             } else {
                 while (*p && *p != L' ') p++;
             }

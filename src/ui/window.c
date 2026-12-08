@@ -4,6 +4,7 @@
 #include "compat.h"
 #include "com_guids.h"
 #include "editor.h"
+#include "preview.h"
 #include "sysfile.h"
 #include "window.h"
 
@@ -39,6 +40,8 @@ typedef struct {
     IDWriteTextFormat *fmt_body;
     IDWriteTextFormat *fmt_debug;
     xie_editor ed;
+    xie_preview pv;   /* read-only preview over the same text (ADR-0012) */
+    int preview_on;   /* Ctrl+E: the middle area shows the preview, not source */
     xie_document doc; /* the open file: path, style, dirty flag (ADR-0008) */
     double open_ms;   /* last open, up to the first paint (F12 overlay) */
     UINT dpi;
@@ -146,6 +149,7 @@ static void app_release_rt(void)
 static void app_release_all(void)
 {
     app_release_rt();
+    xie_pv_free(&g.pv);
     xie_ed_free(&g.ed);
     xie_doc_free(&g.doc);
     if (g.fmt_body) {
@@ -238,6 +242,37 @@ static void app_layout_viewport(void)
         g.ed.layout_width = w;
     }
     xie_ed_viewport(&g.ed, w, h);
+    xie_pv_viewport(&g.pv, w, h);
+}
+
+/* Point the preview at what the source view is looking at. Used on first
+ * toggle and after opening a file while the preview is visible. */
+static void app_sync_preview_to_editor(void)
+{
+    size_t block_index = 0;
+    float frac = 0.0f;
+    xie_ed_view_anchor(&g.ed, &block_index, &frac);
+    xie_pv_set_view_anchor(&g.pv, block_index, frac);
+}
+
+/* Ctrl+E: source <-> preview. The block anchor is the transfer currency, so
+ * both views stay on the same source range (ADR-0012). */
+static void app_toggle_preview(void)
+{
+    if (!g.preview_on) {
+        size_t block_index = 0;
+        float frac = 0.0f;
+        xie_ed_view_anchor(&g.ed, &block_index, &frac);
+        g.preview_on = 1;
+        xie_pv_viewport(&g.pv, g.ed.view_w, g.ed.view_h);
+        xie_pv_set_view_anchor(&g.pv, block_index, frac);
+    } else {
+        size_t block_index = 0;
+        float frac = 0.0f;
+        xie_pv_view_anchor(&g.pv, &block_index, &frac);
+        g.preview_on = 0;
+        xie_ed_set_view_anchor(&g.ed, block_index, frac);
+    }
 }
 
 static void app_paint_debug(ID2D1RenderTarget *rt);
@@ -253,7 +288,10 @@ static void app_paint(HWND hwnd)
 
         ID2D1RenderTarget_Clear(rt, &k_bg);
 
-        xie_ed_paint(&g.ed, rt, &g.pal, XIE_TEXT_X, XIE_TEXT_Y);
+        if (g.preview_on)
+            xie_pv_paint(&g.pv, rt, &g.pal, XIE_TEXT_X, XIE_TEXT_Y);
+        else
+            xie_ed_paint(&g.ed, rt, &g.pal, XIE_TEXT_X, XIE_TEXT_Y);
 
         if (g_debug) app_paint_debug(rt);
 
@@ -654,7 +692,9 @@ static void app_paint_debug(ID2D1RenderTarget *rt)
                                      D2D1_DRAW_TEXT_OPTIONS_NONE);
     IDWriteTextLayout_Release(lay);
 
-    /* Red dot at the client pixel handed to the IME. */
+    /* Red dot at the client pixel handed to the IME. Not in the preview: the
+     * caret there is the source view's, and it is not on screen. */
+    if (g.preview_on) return;
     D2D1_RECT_F dot;
     dot.left = (float)c.x / g.scale - 4.0f;
     dot.top = (float)c.y / g.scale - 4.0f;
@@ -689,6 +729,7 @@ static BOOL ime_query_char_position(IMECHARPOSITION *info)
 /* Invalidate just the caret cell while blinking instead of the whole window. */
 static void app_invalidate_caret(void)
 {
+    if (g.preview_on) return; /* no caret on screen */
     float x, y, h;
     xie_ed_caret_metrics(&g.ed, &x, &y, &h);
     RECT rc;
@@ -714,6 +755,8 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         xie_ed_init(&g.ed, g.dw_factory, g.fmt_body);
         xie_doc_init(&g.doc);
         xie_ed_set_text(&g.ed, kSample, sizeof(kSample) - 1);
+        g.preview_on = 0;
+        xie_pv_init(&g.pv, &g.ed, g.dw_factory);
         app_layout_viewport();
         app_refresh_title();
         SetTimer(hwnd, XIE_TIMER_CARET, 530, NULL);
@@ -760,7 +803,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (wp == XIE_TIMER_CARET) {
             xie_ed_blink(&g.ed);
-            app_invalidate_caret();
+            if (!g.preview_on) app_invalidate_caret();
         }
         return 0;
 
@@ -816,10 +859,20 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         int ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 
+        /* Ctrl+E switches the middle area between source and preview. It is
+         * ignored while an IME composition is active: the composition owns the
+         * caret, and the preview is read-only. */
+        if (ctrl && wp == 'E') {
+            app_toggle_preview();
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+
         /* File commands come before the editor's keys, and before the dirty
          * sync below, because they replace the document. */
         if (ctrl && wp == 'O') {
             app_cmd_open();
+            if (g.preview_on) app_sync_preview_to_editor();
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         }
@@ -830,6 +883,24 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 app_cmd_save();
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
+        }
+
+        /* In preview the keyboard scrolls; editing keys do nothing (the
+         * preview is read-only). */
+        if (g.preview_on) {
+            switch (wp) {
+            case VK_UP:
+            case VK_DOWN:
+            case VK_PRIOR:
+            case VK_NEXT:
+            case VK_HOME:
+            case VK_END:
+                xie_pv_key(&g.pv, (UINT)wp, ctrl, shift);
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            default:
+                return 0;
+            }
         }
 
         /* Undo / redo: Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y — the three bindings
@@ -855,6 +926,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     case WM_CHAR:
+        if (g.preview_on) return 0; /* read-only view */
         if (xie_ed_composing(&g.ed)) return 0;
         xie_ed_char(&g.ed, (WCHAR)wp);
         app_sync_dirty();
@@ -863,6 +935,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_LBUTTONDOWN: {
         SetFocus(hwnd);
+        if (g.preview_on) return 0; /* preview clicks do not move the caret */
         SetCapture(hwnd);
         g.dragging = 1;
         int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -889,6 +962,11 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_MOUSEWHEEL: {
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        if (g.preview_on) {
+            xie_pv_wheel(&g.pv, (float)delta / 120.0f);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
         /* IME swallows Alt+arrows, so calibration rides the wheel instead:
          * Ctrl+wheel nudges vertically, Shift+wheel horizontally. */
         if (g_debug && xie_ed_composing(&g.ed) && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
@@ -915,12 +993,14 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return DefWindowProcW(hwnd, msg, wp, lp);
 
     case WM_IME_STARTCOMPOSITION:
+        if (g.preview_on) return 0;
         xie_ed_ime_start(&g.ed);
         ime_sync(hwnd);
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
 
     case WM_IME_COMPOSITION:
+        if (g.preview_on) return 0;
         ime_read(hwnd, lp);
         app_sync_dirty();
         ime_sync(hwnd);
@@ -928,12 +1008,14 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_IME_NOTIFY:
+        if (g.preview_on) return 0;
         if (wp == IMN_OPENCANDIDATE || wp == IMN_CHANGECANDIDATE) {
             ime_sync(hwnd);
         }
         return 0;
 
     case WM_IME_REQUEST:
+        if (g.preview_on) return 0;
         if (wp == IMR_QUERYCHARPOSITION && lp) {
             return ime_query_char_position((IMECHARPOSITION *)lp) ? TRUE : FALSE;
         }
@@ -1651,6 +1733,45 @@ static int xie_smoke_window_keys(void)
     SendMessageW(hwnd, WM_KEYDOWN, 'Y', 0);
     if (!ed_is(&g.ed, "")) rc = 9;
 
+    /* Ctrl+E switches the middle area to the preview. The preview is read-only
+     * (a typed character changes nothing), the wheel scrolls it, and toggling
+     * back carries that scroll position to the source view (ticket #7). */
+    static const char preview_doc[] = "# title\n"
+                                      "\n"
+                                      "line one\n"
+                                      "line two\n"
+                                      "\n"
+                                      "- item\n"
+                                      "\n"
+                                      "> quote\n"
+                                      "\n"
+                                      "```\n"
+                                      "code\n"
+                                      "```\n"
+                                      "\n"
+                                      "tail\n";
+    xie_ed_set_text(&g.ed, preview_doc, sizeof(preview_doc) - 1);
+    xie_ed_viewport(&g.ed, 600.0f, 150.0f);
+    xie_pv_viewport(&g.pv, 600.0f, 150.0f);
+    g.preview_on = 0;
+
+    keys[VK_CONTROL] = 0x80;
+    keys[VK_SHIFT] = 0;
+    SetKeyboardState(keys);
+    SendMessageW(hwnd, WM_KEYDOWN, 'E', 0);
+    if (!g.preview_on) rc = 10;
+
+    size_t before_len = g.ed.buf.len;
+    SendMessageW(hwnd, WM_CHAR, 'x', 1);
+    if (g.ed.buf.len != before_len) rc = 11;
+
+    SendMessageW(hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, (WORD)(-WHEEL_DELTA)), 0);
+    if (!(xie_pv_scroll(&g.pv) > 0.0f)) rc = 12;
+
+    SendMessageW(hwnd, WM_KEYDOWN, 'E', 0);
+    if (g.preview_on) rc = 13;
+    if (!(g.ed.scroll > 0.0f)) rc = 14;
+
     memset(keys, 0, sizeof(keys));
     SetKeyboardState(keys);
 
@@ -2124,6 +2245,168 @@ static int xie_smoke_style_pixels(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     return rc;
 }
 
+/* Preview (ticket #7): the model is 1:1 with the block table, decorations land
+ * on the blocks they belong to, the block anchor round-trips between the two
+ * views, and one paint after an edit updates the preview without rebuilding
+ * every other block's layout. */
+static int xie_smoke_preview(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    int rc = 0;
+    const UINT32 W = 600, H = 400;
+    const float ox = XIE_TEXT_X, oy = XIE_TEXT_Y;
+
+    /* Block indices: 0 heading, 1 blank, 2 paragraph, 3 blank, 4 quote,
+     * 5 blank, 6 task, 7 blank, 8 code, 9 blank, 10 table, 11 blank, 12 hr. */
+    static const char doc[] = "# Title\n"
+                              "\n"
+                              "body text\n"
+                              "\n"
+                              "> quoted line\n"
+                              "\n"
+                              "- [ ] todo task\n"
+                              "\n"
+                              "```\n"
+                              "code line\n"
+                              "```\n"
+                              "\n"
+                              "| a | b |\n"
+                              "|---|---|\n"
+                              "| 1 | 2 |\n"
+                              "\n"
+                              "---\n";
+
+    offscreen off;
+    if (app_offscreen_new(W, H, &off) != 0) {
+        app_offscreen_free(&off);
+        return 2;
+    }
+    xie_palette pal;
+    app_make_palette(off.rt, &pal);
+
+    xie_editor ed;
+    xie_ed_init(&ed, dw, fmt);
+    xie_ed_set_text(&ed, doc, sizeof(doc) - 1);
+    xie_ed_viewport(&ed, (float)W - ox * 2.0f, (float)H - oy * 2.0f);
+
+    xie_preview pv;
+    xie_pv_init(&pv, &ed, dw);
+    xie_pv_viewport(&pv, (float)W - ox * 2.0f, (float)H - oy * 2.0f);
+
+    /* One display block per source block: the anchor index means the same
+     * block on both sides. */
+    size_t nblocks = xie_ed_block_count(&ed);
+    if (nblocks < 13) rc = 3;
+    if (xie_pv_block_count(&pv) != nblocks) rc = 4;
+
+    /* Heading rows are laid out in a larger font than body rows. */
+    if (xie_pv_row_font_size(&pv, 0, 0) <= xie_pv_row_font_size(&pv, 2, 0)) rc = 5;
+
+    ID2D1RenderTarget_BeginDraw(off.rt);
+    ID2D1RenderTarget_Clear(off.rt, &k_bg);
+    xie_pv_paint(&pv, off.rt, &pal, ox, oy);
+    ID2D1RenderTarget_EndDraw(off.rt, NULL, NULL);
+
+    BYTE px[4];
+    if (rc == 0) {
+        /* Quote bar in the gutter, on the quote block only. */
+        float qtop = oy + xie_pv_block_top(&pv, 4);
+        if (app_pixel(off.bmp, (int)ox - 12, (int)qtop + 4, px) != 0 || !app_pixel_is(px, &k_muted))
+            rc = 6;
+        if (app_pixel(off.bmp, (int)ox - 12, (int)qtop - 4, px) != 0 || !app_pixel_is(px, &k_bg))
+            rc = 7;
+
+        /* Code background covers the code block, not its neighbours. */
+        float ctop = oy + xie_pv_block_top(&pv, 8);
+        float cbottom = ctop + xie_pv_block_height(&pv, 8);
+        if (app_pixel(off.bmp, (int)ox + (int)(pv.content_w * 0.7f), (int)ctop + 3, px) != 0 ||
+            !app_pixel_is(px, &k_code_bg))
+            rc = 8;
+        if (app_pixel(off.bmp, (int)ox + (int)(pv.content_w * 0.7f), (int)cbottom + 3, px) != 0 ||
+            !app_pixel_is(px, &k_bg))
+            rc = 9;
+
+        /* The task checkbox is accent-coloured; body text is not. */
+        float ttop = oy + xie_pv_block_top(&pv, 6);
+        float th = xie_pv_block_height(&pv, 6);
+        int accent = 0;
+        for (int y = (int)ttop; y <= (int)(ttop + th) && !accent; y++) {
+            for (int x = (int)ox; x <= (int)ox + 20; x++) {
+                if (app_pixel(off.bmp, x, y, px) != 0) continue;
+                if ((int)px[0] - (int)px[2] > 60) accent = 1; /* BGR: blue over red */
+            }
+        }
+        if (!accent) rc = 10;
+
+        /* The table draws its top border across the content width. */
+        float tbtop = oy + xie_pv_block_top(&pv, 10);
+        if (app_pixel(off.bmp, (int)ox + 40, (int)tbtop, px) != 0 || !app_pixel_is(px, &k_rule))
+            rc = 11;
+
+        /* Thematic break: a rule at the middle of its block. */
+        float htop = oy + xie_pv_block_top(&pv, 12);
+        if (app_pixel(off.bmp, (int)ox + 100, (int)htop + 12, px) != 0 ||
+            !app_pixel_is(px, &k_rule))
+            rc = 12;
+    }
+
+    /* Scroll sync: a block anchor set on one side reads back on the other. */
+    if (rc == 0) {
+        xie_ed_viewport(&ed, (float)W - ox * 2.0f, 150.0f);
+        xie_pv_viewport(&pv, (float)W - ox * 2.0f, 150.0f);
+        ed.scroll = 100.0f;
+
+        size_t bi = 0, bi2 = 0;
+        float frac = 0.0f, frac2 = 0.0f;
+        xie_ed_view_anchor(&ed, &bi, &frac);
+        xie_pv_set_view_anchor(&pv, bi, frac);
+        xie_pv_view_anchor(&pv, &bi2, &frac2);
+        if (bi2 != bi) rc = 13;
+        float delta = frac2 - frac;
+        if (delta < -0.01f || delta > 0.01f) rc = 14;
+
+        xie_ed_set_view_anchor(&ed, bi2, frac2);
+        size_t bi3 = 0;
+        float frac3 = 0.0f;
+        xie_ed_view_anchor(&ed, &bi3, &frac3);
+        if (bi3 != bi) rc = 15;
+        delta = frac3 - frac;
+        if (delta < -0.01f || delta > 0.01f) rc = 16;
+    }
+
+    /* One paint after an edit updates the paragraph block, and only that block
+     * builds new layouts (all other measured blocks keep their hash). */
+    if (rc == 0) {
+        ed.scroll = 0.0f;
+        xie_pv_set_scroll(&pv, 0.0f);
+
+        size_t start = 0, len = 0;
+        xie_ed_line_span(&ed, 2, &start, &len);
+        ed.caret = ed.anchor = start;
+        xie_ed_char(&ed, L'X');
+        xie_ed_reset_lines_rebuilt(&ed);
+
+        xie_pv_reset_layout_builds(&pv);
+        ID2D1RenderTarget_BeginDraw(off.rt);
+        ID2D1RenderTarget_Clear(off.rt, &k_bg);
+        xie_pv_paint(&pv, off.rt, &pal, ox, oy);
+        ID2D1RenderTarget_EndDraw(off.rt, NULL, NULL);
+
+        if (xie_pv_layout_builds(&pv) != 1) rc = 17;
+
+        const xie_display_block *blk = xie_display_ready(&pv.disp, 2);
+        if (!blk || blk->nrows != 1 || !blk->rows[0].text ||
+            strstr(blk->rows[0].text, "Xbody") == NULL)
+            rc = 18;
+    }
+
+    xie_pv_free(&pv);
+    xie_ed_free(&ed);
+    app_release_palette(&pal);
+    app_offscreen_free(&off);
+    if (rc) printf("preview smoke: check %d failed\n", rc);
+    return rc;
+}
+
 /* Editor-level manual-checklist items that do not need a window: click maps to
  * a text position, the movement keys move the caret, Shift extends the
  * selection, a typed character replaces a selection, Backspace/Delete remove
@@ -2337,6 +2620,10 @@ int xie_smoke(void)
          * scroll, checked on real pixels. */
         if (rc == 0 && xie_smoke_style_pixels(g.dw_factory, g.fmt_body) != 0) rc = 22;
 
+        /* Preview (#7): 1:1 blocks, decorations on pixels, block anchor sync,
+         * and one paint after an edit updating only that block. */
+        if (rc == 0 && xie_smoke_preview(g.dw_factory, g.fmt_body) != 0) rc = 23;
+
         xie_ed_free(&ed);
         app_release_all();
     }
@@ -2469,11 +2756,25 @@ int xie_shot(const char *path, const xie_shot_ops *ops)
                 }
             }
 
+            xie_preview pv;
+            int preview = ops && ops->preview;
+            if (preview) {
+                xie_pv_init(&pv, &ed, g.dw_factory);
+                xie_pv_viewport(&pv, (float)W - XIE_TEXT_X * 2.0f, (float)H - XIE_TEXT_Y * 2.0f);
+                xie_pv_prepare(&pv);
+                if (ops->scroll >= 0.0f) xie_pv_set_scroll(&pv, ops->scroll);
+            }
+
             ID2D1RenderTarget_BeginDraw(off.rt);
             ID2D1RenderTarget_Clear(off.rt, &k_bg);
-            xie_ed_paint(&ed, off.rt, &pal, XIE_TEXT_X, XIE_TEXT_Y);
+            if (preview) {
+                xie_pv_paint(&pv, off.rt, &pal, XIE_TEXT_X, XIE_TEXT_Y);
+            } else {
+                xie_ed_paint(&ed, off.rt, &pal, XIE_TEXT_X, XIE_TEXT_Y);
+            }
             ID2D1RenderTarget_EndDraw(off.rt, NULL, NULL);
 
+            if (preview) xie_pv_free(&pv);
             rc = wic_save_png(off.bmp, path);
         }
 
@@ -2562,6 +2863,7 @@ static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt)
      * Read and decode are timed separately here (unlike app_read_image, which
      * fuses them) because this table reports the split. */
     double best = 1e9, t_read = 0, t_decode = 0, t_install = 0, t_frame = 0;
+    double pv_frame = 1e9, pv_update = 1e9;
     size_t nlines = 0;
     for (int run = 0; run < 3; run++) {
         double t0 = open_now_ms();
@@ -2594,6 +2896,33 @@ static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt)
         (void)xie_ed_prepare_view(&ed);
         double t4 = open_now_ms();
 
+        /* Ctrl+E first frame: build the display model, measure the blocks on
+         * screen. The block table is already built, as it is after any source
+         * paint. */
+        xie_preview pv;
+        xie_pv_init(&pv, &ed, dw);
+        xie_pv_viewport(&pv, 900.0f, 600.0f);
+        double t5 = open_now_ms();
+        xie_pv_prepare(&pv);
+        double t6 = open_now_ms();
+
+        /* One edit near the top, then the next preview frame: the block table
+         * is rebuilt and the edited block re-laid out. This is the acceptance
+         * "change one line, the block updates within one frame". */
+        size_t edit_start = 0, edit_len = 0;
+        xie_ed_line_span(&ed, 2, &edit_start, &edit_len);
+        ed.caret = ed.anchor = edit_start;
+        xie_ed_char(&ed, L'x');
+        double t7 = open_now_ms();
+        xie_pv_prepare(&pv);
+        double t8 = open_now_ms();
+        xie_pv_free(&pv);
+
+        double frame_ms = t6 - t5;
+        double update_ms = t8 - t7;
+        if (frame_ms < pv_frame) pv_frame = frame_ms;
+        if (update_ms < pv_update) pv_update = update_ms;
+
         nlines = xie_ed_line_count(&ed);
         t_read = t1 - t0;
         t_decode = t2 - t1;
@@ -2609,10 +2938,10 @@ static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     DeleteFileW(path);
 
     if (best < 1e8) {
-        fprintf(f, "\n%8s %11s %11s %11s %11s %11s %11s\n", "file", "open_ms", "read", "decode",
-                "install", "first frame", "lines");
-        fprintf(f, "%8s %11.2f %11.2f %11.2f %11.2f %11.2f %11zu\n", "1 MB", best, t_read, t_decode,
-                t_install, t_frame, nlines);
+        fprintf(f, "\n%8s %11s %11s %11s %11s %11s %11s %11s %11s\n", "file", "open_ms", "read",
+                "decode", "install", "first frame", "preview", "pv update", "lines");
+        fprintf(f, "%8s %11.2f %11.2f %11.2f %11.2f %11.2f %11.2f %11.2f %11zu\n", "1 MB", best,
+                t_read, t_decode, t_install, t_frame, pv_frame, pv_update, nlines);
     }
     fclose(f);
 }

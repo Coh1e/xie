@@ -83,20 +83,8 @@ static size_t content_start(const line_view *l)
 /* ``` or ~~~, three or more, at most three columns of indentation. */
 static int is_fence_open(const line_view *l, char *marker)
 {
-    if (indent_of(l) > 3) return 0;
-    size_t i = content_start(l);
-    if (i >= l->end) return 0;
-
-    char c = l->s[i];
-    if (c != '`' && c != '~') return 0;
-
-    size_t n = 0;
-    while (i < l->end && l->s[i] == c) {
-        i++;
-        n++;
-    }
-    if (n < 3) return 0;
-
+    char c = xie_fence_open(l->s + l->begin, l->end - l->begin);
+    if (c == 0) return 0;
     *marker = c;
     return 1;
 }
@@ -104,35 +92,13 @@ static int is_fence_open(const line_view *l, char *marker)
 /* A closing fence: >= 3 of the same marker, nothing else but whitespace. */
 static int is_fence_close(const line_view *l, char marker)
 {
-    if (indent_of(l) > 3) return 0;
-    size_t i = content_start(l);
-
-    size_t n = 0;
-    while (i < l->end && l->s[i] == marker) {
-        i++;
-        n++;
-    }
-    if (n < 3) return 0;
-
-    while (i < l->end && (l->s[i] == ' ' || l->s[i] == '\t' || l->s[i] == '\r')) i++;
-    return i == l->end;
+    return xie_fence_close(l->s + l->begin, l->end - l->begin, marker);
 }
 
 /* Number of '#' in an ATX heading (1..6), or 0 when the line is not one. */
 static int heading_level(const line_view *l)
 {
-    if (indent_of(l) > 3) return 0;
-    size_t i = content_start(l);
-
-    size_t n = 0;
-    while (i < l->end && l->s[i] == '#') {
-        i++;
-        n++;
-    }
-    if (n == 0 || n > 6) return 0;
-    if (i >= l->end) return (int)n;
-    if (l->s[i] == ' ' || l->s[i] == '\t' || l->s[i] == '\r') return (int)n;
-    return 0;
+    return xie_heading_parse(l->s + l->begin, l->end - l->begin, NULL, NULL);
 }
 
 static int is_hr(const line_view *l)
@@ -159,9 +125,7 @@ static int is_hr(const line_view *l)
 
 static int is_quote(const line_view *l)
 {
-    if (indent_of(l) > 3) return 0;
-    size_t i = content_start(l);
-    return i < l->end && l->s[i] == '>';
+    return xie_quote_marker_len(l->s + l->begin, l->end - l->begin) > 0;
 }
 
 /* A list item line: at most three columns of indentation, then a bullet or an
@@ -363,4 +327,108 @@ const xie_block *xie_block_at_line(const xie_blocks *b, size_t line)
             hi = mid;
     }
     return lo < b->count ? &b->items[lo] : NULL;
+}
+
+/* ------------------------------------------------------------- row markers */
+
+/* Skip up to three columns of indentation (a tab counts as four). Returns the
+ * first content byte, or len when the indent is too deep; *cols gets the
+ * column count. */
+static size_t row_content_start(const char *t, size_t len, size_t *cols)
+{
+    size_t i = 0, col = 0;
+    while (i < len && (t[i] == ' ' || t[i] == '\t')) {
+        col += t[i] == '\t' ? 4 : 1;
+        i++;
+    }
+    if (cols) *cols = col;
+    return i;
+}
+
+int xie_heading_parse(const char *text, size_t len, size_t *start, size_t *end)
+{
+    if (!text) return 0;
+
+    size_t col = 0;
+    size_t i = row_content_start(text, len, &col);
+    if (col > 3) return 0;
+
+    size_t hashes = 0;
+    while (i < len && text[i] == '#') {
+        i++;
+        hashes++;
+    }
+    if (hashes == 0 || hashes > 6) return 0;
+    if (i < len && text[i] != ' ' && text[i] != '\t' && text[i] != '\r') return 0;
+
+    while (i < len && (text[i] == ' ' || text[i] == '\t')) i++;
+    size_t text_start = i;
+
+    /* Trailing spaces are not text. A trailing '#' run is a closing sequence
+     * only when a space separates it from the text (CommonMark); otherwise the
+     * hashes are part of the heading. */
+    size_t e = len;
+    while (e > 0 && (text[e - 1] == ' ' || text[e - 1] == '\t' || text[e - 1] == '\r')) e--;
+    size_t run_end = e;
+    while (e > 0 && text[e - 1] == '#') e--;
+    if (e < run_end && e > 0 && (text[e - 1] == ' ' || text[e - 1] == '\t')) {
+        while (e > 0 && (text[e - 1] == ' ' || text[e - 1] == '\t')) e--;
+    } else {
+        e = run_end;
+    }
+    if (e < text_start) e = text_start;
+
+    if (start) *start = text_start;
+    if (end) *end = e;
+    return (int)hashes;
+}
+
+size_t xie_quote_marker_len(const char *text, size_t len)
+{
+    if (!text) return 0;
+
+    size_t col = 0;
+    size_t i = row_content_start(text, len, &col);
+    if (col > 3 || i >= len || text[i] != '>') return 0;
+    i++;
+    if (i < len && text[i] == ' ') i++; /* at most one space belongs to the marker */
+    return i;
+}
+
+char xie_fence_open(const char *text, size_t len)
+{
+    if (!text) return 0;
+
+    size_t col = 0;
+    size_t i = row_content_start(text, len, &col);
+    if (col > 3 || i >= len) return 0;
+
+    char c = text[i];
+    if (c != '`' && c != '~') return 0;
+
+    size_t n = 0;
+    while (i < len && text[i] == c) {
+        i++;
+        n++;
+    }
+    return n >= 3 ? c : 0;
+}
+
+int xie_fence_close(const char *text, size_t len, char marker)
+{
+    if (!text || marker == 0) return 0;
+
+    size_t col = 0;
+    size_t i = row_content_start(text, len, &col);
+    if (col > 3) return 0;
+
+    size_t n = 0;
+    while (i < len && text[i] == marker) {
+        i++;
+        n++;
+    }
+    if (n < 3) return 0;
+
+    while (i < len && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r')) i++;
+    return i == len;
 }
