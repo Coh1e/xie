@@ -62,9 +62,12 @@ static size_t indent_of(const line_view *l)
 {
     size_t col = 0;
     for (size_t i = l->begin; i < l->end; i++) {
-        if (l->s[i] == ' ') col++;
-        else if (l->s[i] == '\t') col += 4;
-        else break;
+        if (l->s[i] == ' ')
+            col++;
+        else if (l->s[i] == '\t')
+            col += 4;
+        else
+            break;
     }
     return col;
 }
@@ -87,7 +90,10 @@ static int is_fence_open(const line_view *l, char *marker)
     if (c != '`' && c != '~') return 0;
 
     size_t n = 0;
-    while (i < l->end && l->s[i] == c) { i++; n++; }
+    while (i < l->end && l->s[i] == c) {
+        i++;
+        n++;
+    }
     if (n < 3) return 0;
 
     *marker = c;
@@ -101,7 +107,10 @@ static int is_fence_close(const line_view *l, char marker)
     size_t i = content_start(l);
 
     size_t n = 0;
-    while (i < l->end && l->s[i] == marker) { i++; n++; }
+    while (i < l->end && l->s[i] == marker) {
+        i++;
+        n++;
+    }
     if (n < 3) return 0;
 
     while (i < l->end && (l->s[i] == ' ' || l->s[i] == '\t' || l->s[i] == '\r')) i++;
@@ -114,7 +123,10 @@ static int is_heading(const line_view *l)
     size_t i = content_start(l);
 
     size_t n = 0;
-    while (i < l->end && l->s[i] == '#') { i++; n++; }
+    while (i < l->end && l->s[i] == '#') {
+        i++;
+        n++;
+    }
     if (n == 0 || n > 6) return 0;
     if (i >= l->end) return 1;
     return l->s[i] == ' ' || l->s[i] == '\t' || l->s[i] == '\r';
@@ -132,9 +144,12 @@ static int is_hr(const line_view *l)
     int marks = 0;
     for (; i < l->end; i++) {
         char ch = l->s[i];
-        if (ch == c) marks++;
-        else if (ch == ' ' || ch == '\t' || ch == '\r') continue;
-        else return 0;
+        if (ch == c)
+            marks++;
+        else if (ch == ' ' || ch == '\t' || ch == '\r')
+            continue;
+        else
+            return 0;
     }
     return marks >= 3;
 }
@@ -177,10 +192,14 @@ static int is_table_separator(const line_view *l)
     int dashes = 0, pipes = 0;
     for (size_t i = l->begin; i < l->end; i++) {
         char c = l->s[i];
-        if (c == '-') dashes++;
-        else if (c == '|') pipes++;
-        else if (c == ':' || c == ' ' || c == '\t' || c == '\r') continue;
-        else return 0;
+        if (c == '-')
+            dashes++;
+        else if (c == '|')
+            pipes++;
+        else if (c == ':' || c == ' ' || c == '\t' || c == '\r')
+            continue;
+        else
+            return 0;
     }
     return dashes >= 3 && pipes >= 1;
 }
@@ -198,8 +217,7 @@ typedef struct {
     int table; /* inside a GFM table: rows continue until a blank/non-pipe line */
 } scan_state;
 
-static xie_block_kind classify(const char *t, size_t len, const line_view *l,
-                               scan_state *st)
+static xie_block_kind classify(const char *t, size_t len, const line_view *l, scan_state *st)
 {
     char marker = 0;
 
@@ -245,14 +263,8 @@ static xie_block_kind classify(const char *t, size_t len, const line_view *l,
 
 /* Only these kinds absorb following lines of the same kind. */
 static const unsigned char k_merges[XIE_BLOCK_BLANK + 1] = {
-    [XIE_BLOCK_PARAGRAPH] = 1,
-    [XIE_BLOCK_QUOTE] = 1,
-    [XIE_BLOCK_LIST] = 1,
-    [XIE_BLOCK_CODE] = 1,
-    [XIE_BLOCK_TABLE] = 1,
-    [XIE_BLOCK_BLANK] = 1,
-    [XIE_BLOCK_HEADING] = 0,
-    [XIE_BLOCK_HR] = 0,
+    [XIE_BLOCK_PARAGRAPH] = 1, [XIE_BLOCK_QUOTE] = 1, [XIE_BLOCK_LIST] = 1,    [XIE_BLOCK_CODE] = 1,
+    [XIE_BLOCK_TABLE] = 1,     [XIE_BLOCK_BLANK] = 1, [XIE_BLOCK_HEADING] = 0, [XIE_BLOCK_HR] = 0,
 };
 
 static int merges_with(xie_block_kind a, xie_block_kind b)
@@ -290,8 +302,7 @@ int xie_blocks_build(xie_blocks *b, const char *text, size_t len)
             current_first_line = line_no;
             have_current = 1;
         } else if (!merges_with(current, kind)) {
-            if (push_block(b, current, current_start, pos,
-                           current_first_line, line_no - 1) != 0) {
+            if (push_block(b, current, current_start, pos, current_first_line, line_no - 1) != 0) {
                 return -1;
             }
             current = kind;
@@ -303,9 +314,8 @@ int xie_blocks_build(xie_blocks *b, const char *text, size_t len)
         pos = (l.end < len) ? l.end + 1 : len;
     }
 
-    if (have_current &&
-        push_block(b, current, current_start, len,
-                   current_first_line, line_no ? line_no - 1 : 0) != 0) {
+    if (have_current && push_block(b, current, current_start, len, current_first_line,
+                                   line_no ? line_no - 1 : 0) != 0) {
         return -1;
     }
     return 0;

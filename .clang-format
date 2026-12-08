@@ -1,0 +1,40 @@
+# The style the codebase already uses: four-space indent, Allman braces for
+# functions but K&R for control statements and records, 100 columns, comments
+# and string literals left exactly as written. The format gate runs this on
+# every tracked .c/.h; see tools/check.ps1.
+#
+# Formatted with clang-format 23.1.1. A different major version can disagree
+# about unchanged files; tools/clang-format-tool.ps1 accepts $env:CLANG_FORMAT
+# so a machine can pin the same one.
+BasedOnStyle: LLVM
+Language: Cpp
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 100
+PointerAlignment: Right
+DerivePointerAlignment: false
+SortIncludes: false
+ReflowComments: false
+BreakStringLiterals: false
+MaxEmptyLinesToKeep: 1
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+  AfterControlStatement: false
+  AfterStruct: false
+  AfterEnum: false
+  AfterUnion: false
+  AfterExternBlock: false
+  BeforeElse: false
+  BeforeCatch: false
+  SplitEmptyFunction: false
+  SplitEmptyRecord: false
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: true
+AllowShortBlocksOnASingleLine: Never
+IndentCaseLabels: false
+AlignAfterOpenBracket: Align
+AlignOperands: Align
+ContinuationIndentWidth: 4

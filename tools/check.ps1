@@ -1,5 +1,5 @@
-# Builds, checks text encoding and dead API, runs the headless self-check, and
-# guards the keystroke budget.
+# Builds, checks text encoding, formatting and dead API, runs the headless
+# self-check, and guards the keystroke budget.
 #   .\tools\check.ps1         full: build + --smoke + --bench budget
 #   .\tools\check.ps1 -Fast   encoding + build + --smoke only (pre-commit hook)
 #
@@ -9,6 +9,8 @@
 param([switch]$Fast)
 
 $ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'clang-format-tool.ps1')
 
 $root = Split-Path -Parent $PSScriptRoot
 
@@ -59,7 +61,7 @@ function Test-Utf8 {
     param([string]$Root)
 
     $patterns = @('*.c', '*.h', '*.md', '*.ps1', '*.txt', '*.json', '*.yml',
-        '.gitattributes', '.gitignore', '.githooks/*')
+        '.gitattributes', '.gitignore', '.githooks/*', '.clang-format')
     $paths = @(git -C $Root ls-files -- $patterns)
     if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
 
@@ -78,6 +80,44 @@ function Test-Utf8 {
     if ($bad.Count -gt 0) {
         foreach ($rel in $bad) { Write-Host "not utf-8: $rel" }
         throw ("{0} text file(s) are not valid UTF-8: a Set-Content round trip writes ANSI" -f $bad.Count)
+    }
+}
+
+# Formatting is part of the gate: clang-format catches the edit-tool slips that
+# compile fine (a brace merged onto a signature line, two statements joined)
+# and keeps later diffs free of style noise. Enforced when the tool is present;
+# the pre-commit hook is where that matters. A different clang-format version
+# can disagree about unchanged files, so point $env:CLANG_FORMAT at a pinned
+# copy when the VS Code C/C++ extension updates.
+function Test-Format {
+    param([string]$Root)
+
+    # CI runners ship an unversioned clang-format, and a different major version
+    # disagrees about unchanged files; that would be a false failure. The
+    # pre-commit gate (this same check, run on the developer's machine) is the
+    # enforcement point.
+    if ($env:GITHUB_ACTIONS) {
+        Write-Host 'skip: format check (CI clang-format is not version-pinned)'
+        return
+    }
+
+    $exe = Get-ClangFormat
+    if (-not $exe) {
+        Write-Host 'skip: clang-format not found (format check)'
+        return
+    }
+
+    # Native stderr must not abort the scan; the XML replacements are the result.
+    $ErrorActionPreference = 'Continue'
+    $bad = @()
+    foreach ($rel in @(git -C $Root ls-files -- '*.c' '*.h')) {
+        $xml = & $exe --style=file --output-replacements-xml (Join-Path $Root $rel) 2>$null
+        if (($xml -join "`n") -match '<replacement ') { $bad += $rel }
+    }
+
+    if ($bad.Count -gt 0) {
+        foreach ($rel in $bad) { Write-Host "needs formatting: $rel" }
+        throw ("{0} C file(s) are not clang-format clean; run tools/format.ps1" -f $bad.Count)
     }
 }
 
@@ -140,6 +180,7 @@ function Test-DeadApi {
 Push-Location $root
 try {
     Test-Utf8 -Root $root
+    Test-Format -Root $root
 
     $build = 'build-check'
 

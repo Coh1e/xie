@@ -41,14 +41,14 @@ typedef enum {
 
 typedef struct {
     xie_buffer buf;
-    wchar_t *path;     /* full path of the open file, NULL when untitled */
-    wchar_t *name;     /* file name only, for the title bar */
-    xie_eol eol;     /* style to write back in */
+    wchar_t *path;        /* full path of the open file, NULL when untitled */
+    wchar_t *name;        /* file name only, for the title bar */
+    xie_eol eol;          /* style to write back in */
     unsigned int disk_fp; /* fingerprint of the disk bytes at the last load/save */
     size_t disk_len;
     int disk_exists;
     int saved_fp_valid;
-    int bom;  /* the file had a BOM when we read it (diagnostic) */
+    int bom; /* the file had a BOM when we read it (diagnostic) */
     int dirty;
 } xie_document;
 
@@ -63,9 +63,8 @@ unsigned int xie_doc_fingerprint(const void *bytes, size_t n);
 /* Install the result of opening a file. `text` is already decoded (BOM off,
  * \r gone) and `img_eol` is the style to write back in. `state` is what the
  * platform layer saw on disk at read time. */
-void xie_doc_opened(xie_document *d, const wchar_t *name, const wchar_t *path,
-                    const char *text, size_t len, xie_eol eol,
-                    xie_disk_state state);
+void xie_doc_opened(xie_document *d, const wchar_t *name, const wchar_t *path, const char *text,
+                    size_t len, xie_eol eol, xie_disk_state state);
 
 /* Set or clear the dirty mark. The host does not decide this from "an edit
  * happened": it passes whether the undo history is away from its save point,
@@ -90,8 +89,8 @@ void xie_doc_saved(xie_document *d, xie_disk_state state, int bom);
 
 /* Record a reload: replace the text with what was read from disk, adopt its
  * style, and go clean. Returns the new text (owned by the document). */
-const char *xie_doc_reloaded(xie_document *d, const char *text, size_t len,
-                             xie_eol eol, xie_disk_state state, size_t *out_len);
+const char *xie_doc_reloaded(xie_document *d, const char *text, size_t len, xie_eol eol,
+                             xie_disk_state state, size_t *out_len);
 
 /* Window title: "<name> [*] 鈥?xie", or "xie" when untitled. Truncates to cap
  * including the terminator; never writes past it. */

@@ -55,9 +55,8 @@ static void doc_record_disk(xie_document *d, xie_disk_state state)
     d->saved_fp_valid = state.exists;
 }
 
-void xie_doc_opened(xie_document *d, const wchar_t *name, const wchar_t *path,
-                    const char *text, size_t len, xie_eol eol,
-                    xie_disk_state state)
+void xie_doc_opened(xie_document *d, const wchar_t *name, const wchar_t *path, const char *text,
+                    size_t len, xie_eol eol, xie_disk_state state)
 {
     /* Keep the same buffer allocation across open() calls in one session. */
     xie_buf_set(&d->buf, text ? text : "", text ? len : 0);
@@ -95,8 +94,8 @@ xie_save_result xie_doc_save_decision(const xie_document *d, xie_disk_state disk
 {
     /* The disk is what we recorded: no external change. A file that vanished
      * is a change, never a silent clean write. */
-    int same = d->saved_fp_valid && disk.exists &&
-               disk.fingerprint == d->disk_fp && disk.len == d->disk_len;
+    int same = d->saved_fp_valid && disk.exists && disk.fingerprint == d->disk_fp &&
+               disk.len == d->disk_len;
     if (same) return XIE_SAVE_WRITTEN;
 
     /* Conflict handling is the caller's business (it owns the message box), so
@@ -112,8 +111,8 @@ void xie_doc_saved(xie_document *d, xie_disk_state state, int bom)
     d->dirty = 0;
 }
 
-const char *xie_doc_reloaded(xie_document *d, const char *text, size_t len,
-                             xie_eol eol, xie_disk_state state, size_t *out_len)
+const char *xie_doc_reloaded(xie_document *d, const char *text, size_t len, xie_eol eol,
+                             xie_disk_state state, size_t *out_len)
 {
     xie_buf_set(&d->buf, text ? text : "", text ? len : 0);
     xie_buf_normalize_eol(&d->buf);
@@ -129,8 +128,7 @@ void xie_doc_title(const xie_document *d, wchar_t *out, size_t cap)
 
     wchar_t buf[512];
     if (d->name && d->name[0]) {
-        _snwprintf(buf, 512, L"%ls%ls \x2014 xie",
-                   d->name, d->dirty ? L" *" : L"");
+        _snwprintf(buf, 512, L"%ls%ls \x2014 xie", d->name, d->dirty ? L" *" : L"");
     } else {
         _snwprintf(buf, 512, L"%ls", d->dirty ? L"* \x2014 xie" : L"xie");
     }

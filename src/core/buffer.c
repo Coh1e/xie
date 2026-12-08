@@ -93,7 +93,10 @@ size_t xie_eol_to_lf(const char *s, size_t n, size_t off, char *out)
      * but \n. The style only decides which files are written back with CRLF. */
     int has_newline = 0;
     for (size_t k = off; k < n; k++) {
-        if (s[k] == '\n') { has_newline = 1; break; }
+        if (s[k] == '\n') {
+            has_newline = 1;
+            break;
+        }
     }
 
     /* Drop the last CR of each run that ends at an LF: that one is the line

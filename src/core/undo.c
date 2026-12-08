@@ -75,8 +75,8 @@ static int has_newline(const char *s, size_t n)
 
 /* Fold an edit into the action before it. Returns 1 when the two form one
  * contiguous edit, 0 when they do not (or allocation failed). */
-static int merge_into(xie_undo_action *a, size_t pos, const char *removed,
-                      size_t removed_len, const char *inserted, size_t inserted_len)
+static int merge_into(xie_undo_action *a, size_t pos, const char *removed, size_t removed_len,
+                      const char *inserted, size_t inserted_len)
 {
     if (a->removed.len == 0) {
         /* Insert, typed forward: the two runs are one run. */
@@ -127,9 +127,8 @@ static unsigned long long position_id(const xie_undo *u)
     return u->cursor ? u->actions[u->cursor - 1].id : 0;
 }
 
-int xie_undo_record(xie_undo *u, size_t pos, const char *removed,
-                    size_t removed_len, const char *inserted, size_t inserted_len,
-                    unsigned long long now_ms)
+int xie_undo_record(xie_undo *u, size_t pos, const char *removed, size_t removed_len,
+                    const char *inserted, size_t inserted_len, unsigned long long now_ms)
 {
     if (removed_len == 0 && inserted_len == 0) return 0;
 
@@ -144,9 +143,8 @@ int xie_undo_record(xie_undo *u, size_t pos, const char *removed,
      * kind, adjacent, inside the window, and no boundary crossed. */
     if (!u->break_pending && !newline && u->count > 0) {
         xie_undo_action *last = &u->actions[u->count - 1];
-        if (kind_of(last->removed.len, last->inserted.len) == kind &&
-            kind != KIND_REPLACE && now_ms >= last->stamp_ms &&
-            now_ms - last->stamp_ms <= XIE_UNDO_MERGE_MS &&
+        if (kind_of(last->removed.len, last->inserted.len) == kind && kind != KIND_REPLACE &&
+            now_ms >= last->stamp_ms && now_ms - last->stamp_ms <= XIE_UNDO_MERGE_MS &&
             merge_into(last, pos, removed, removed_len, inserted, inserted_len)) {
             last->stamp_ms = now_ms;
             u->break_pending = 0;
@@ -231,8 +229,10 @@ int xie_undo_apply(xie_undo *u, xie_buffer *b, int redo, size_t *caret)
 
     if (splice(b, a->pos, drop->len, put->data, put->len) != 0) return -1;
 
-    if (redo) u->cursor++;
-    else u->cursor--;
+    if (redo)
+        u->cursor++;
+    else
+        u->cursor--;
     if (caret) *caret = a->pos + put->len;
 
     /* Whatever comes next is a new edit session, not a continuation of the

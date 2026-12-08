@@ -13,12 +13,12 @@
 
 static int g_failures;
 
-#define CHECK(cond, what)                                            \
-    do {                                                             \
-        if (!(cond)) {                                               \
-            printf("FAIL  %s  (%s:%d)\n", what, __FILE__, __LINE__); \
-            g_failures++;                                            \
-        }                                                            \
+#define CHECK(cond, what)                                                                          \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            printf("FAIL  %s  (%s:%d)\n", what, __FILE__, __LINE__);                               \
+            g_failures++;                                                                          \
+        }                                                                                          \
     } while (0)
 
 static void check_coverage(const char *text, size_t len, const char *label)
@@ -119,40 +119,39 @@ static void test_grouping(void)
     CHECK(b.count == 3 && b.items[1].kind == XIE_BLOCK_BLANK, "blank after table");
     xie_blocks_free(&b);
 
-        /* A pipe-less delimiter row must not start a table (it is an HR). */
-        const char *not_table = "foo | bar\n---\n";
-        xie_blocks_init(&b);
-        xie_blocks_build(&b, not_table, strlen(not_table));
-        CHECK(b.count == 2, "pipe row + hr is two blocks");
-        CHECK(b.count == 2 && b.items[0].kind == XIE_BLOCK_PARAGRAPH, "pipe row stays text");
-        CHECK(b.count == 2 && b.items[1].kind == XIE_BLOCK_HR, "pipe-less row is hr");
-        xie_blocks_free(&b);
+    /* A pipe-less delimiter row must not start a table (it is an HR). */
+    const char *not_table = "foo | bar\n---\n";
+    xie_blocks_init(&b);
+    xie_blocks_build(&b, not_table, strlen(not_table));
+    CHECK(b.count == 2, "pipe row + hr is two blocks");
+    CHECK(b.count == 2 && b.items[0].kind == XIE_BLOCK_PARAGRAPH, "pipe row stays text");
+    CHECK(b.count == 2 && b.items[1].kind == XIE_BLOCK_HR, "pipe-less row is hr");
+    xie_blocks_free(&b);
 }
 
 static void test_coverage_samples(void)
 {
-    const char *doc =
-        "# Title\n"
-        "\n"
-        "A paragraph\n"
-        "over two lines.\n"
-        "\n"
-        "- one\n"
-        "- two\n"
-        "\n"
-        "> quote\n"
-        "\n"
-        "```c\n"
-        "# not a heading\n"
-        "```\n"
-        "\n"
-        "| a | b |\n"
-        "|---|---|\n"
-        "| 1 | 2 |\n"
-        "\n"
-        "---\n"
-        "\n"
-        "trailing text";
+    const char *doc = "# Title\n"
+                      "\n"
+                      "A paragraph\n"
+                      "over two lines.\n"
+                      "\n"
+                      "- one\n"
+                      "- two\n"
+                      "\n"
+                      "> quote\n"
+                      "\n"
+                      "```c\n"
+                      "# not a heading\n"
+                      "```\n"
+                      "\n"
+                      "| a | b |\n"
+                      "|---|---|\n"
+                      "| 1 | 2 |\n"
+                      "\n"
+                      "---\n"
+                      "\n"
+                      "trailing text";
     check_coverage(doc, strlen(doc), "mixed document coverage");
 
     const char *crlf = "# T\r\n\r\ntext\r\n";
@@ -209,8 +208,8 @@ static void test_parse_budget(void)
 /* Decode a literal file image and compare against the expected buffer text.
  * The expected text is a byte literal, not a string literal: the buffer keeps
  * every byte it was given except BOM and \r, including NULs. */
-static void check_decode(const char *bytes, size_t n, xie_eol want_eol,
-                         const char *want_text, size_t want_len, const char *label)
+static void check_decode(const char *bytes, size_t n, xie_eol want_eol, const char *want_text,
+                         size_t want_len, const char *label)
 {
     xie_file_image img;
     xie_file_image_init(&img);
@@ -222,8 +221,8 @@ static void check_decode(const char *bytes, size_t n, xie_eol want_eol,
 }
 
 /* Convenience for the cases whose expected text is ordinary C strings. */
-static void check_decode_str(const char *bytes, size_t n, xie_eol want_eol,
-                             const char *want_text, const char *label)
+static void check_decode_str(const char *bytes, size_t n, xie_eol want_eol, const char *want_text,
+                             const char *label)
 {
     check_decode(bytes, n, want_eol, want_text, strlen(want_text), label);
 }
@@ -233,15 +232,13 @@ static void test_file_decode(void)
     /* A BOM is file-container detail: it must not reach the buffer, or the
      * caret gets a zero-width character in front of it and Home needs two
      * presses. */
-    check_decode_str("\xEF\xBB\xBF# Title\n", 11, XIE_EOL_LF, "# Title\n",
-                     "bom is stripped");
+    check_decode_str("\xEF\xBB\xBF# Title\n", 11, XIE_EOL_LF, "# Title\n", "bom is stripped");
     /* A BOM-only file is the empty document. */
     check_decode_str("\xEF\xBB\xBF", 3, XIE_EOL_LF, "", "bom-only file is empty");
     /* No BOM, no worries. */
     check_decode_str("# Title\n", 8, XIE_EOL_LF, "# Title\n", "plain utf-8, no bom");
     /* A leading U+FEFF that is not the first three bytes is real text. */
-    check_decode_str("a\xEF\xBB\xBF", 4, XIE_EOL_LF, "a\xEF\xBB\xBF",
-                     "inner U+FEFF is text");
+    check_decode_str("a\xEF\xBB\xBF", 4, XIE_EOL_LF, "a\xEF\xBB\xBF", "inner U+FEFF is text");
 
     /* Dominant newline = the one that is not there: the buffer drops all \r. */
     check_decode_str("a\r\nb\r\nc\r\n", 9, XIE_EOL_CRLF, "a\nb\nc\n",
@@ -336,7 +333,10 @@ static void test_file_round_trip(void)
         const char *src = files[i];
         size_t n = strlen(src);
         int bom = n >= 3 && memcmp(src, "\xEF\xBB\xBF", 3) == 0;
-        if (bom) { src += 3; n -= 3; }
+        if (bom) {
+            src += 3;
+            n -= 3;
+        }
 
         xie_file_image img;
         xie_file_image_init(&img);
@@ -477,7 +477,8 @@ static void test_open_budget(void)
     /* Every CRLF in the unit becomes one LF: the buffer is exactly one byte
      * per newline shorter than the file. */
     size_t crlf = 0;
-    for (size_t k = 0; k + 1 < n; k++) if (big[k] == '\r' && big[k + 1] == '\n') crlf++;
+    for (size_t k = 0; k + 1 < n; k++)
+        if (big[k] == '\r' && big[k + 1] == '\n') crlf++;
 
     CHECK(rc == 0, "1 MB decode succeeded");
     CHECK(img.eol == XIE_EOL_CRLF, "1 MB file kept its crlf style");
@@ -559,8 +560,7 @@ static void test_doc_dirty(void)
     CHECK(xie_doc_dirty(&doc), "typing makes it dirty");
 
     /* The disk still holds what we opened: saving is a plain write. */
-    CHECK(xie_doc_save_decision(&doc, disk_observe(&d), XIE_CONFLICT_CANCEL)
-              == XIE_SAVE_WRITTEN,
+    CHECK(xie_doc_save_decision(&doc, disk_observe(&d), XIE_CONFLICT_CANCEL) == XIE_SAVE_WRITTEN,
           "an unchanged disk is not a conflict");
 
     /* After a successful write the disk holds exactly these 5 bytes. */
@@ -572,8 +572,8 @@ static void test_doc_dirty(void)
     /* Ctrl+S twice running is the common case and must not self-conflict. */
     fake_disk after;
     disk_set(&after, "more\n");
-    CHECK(xie_doc_save_decision(&doc, disk_observe(&after), XIE_CONFLICT_CANCEL)
-              == XIE_SAVE_WRITTEN,
+    CHECK(xie_doc_save_decision(&doc, disk_observe(&after), XIE_CONFLICT_CANCEL) ==
+              XIE_SAVE_WRITTEN,
           "saving twice in a row is not a conflict with ourselves");
     xie_doc_free(&doc);
 }
@@ -589,8 +589,7 @@ static void test_doc_conflict(void)
 
     /* Somebody else writes the file. */
     disk_set(&d, "changed by someone else\n");
-    CHECK(xie_doc_save_decision(&doc, disk_observe(&d), XIE_CONFLICT_CANCEL)
-              == XIE_SAVE_CONFLICT,
+    CHECK(xie_doc_save_decision(&doc, disk_observe(&d), XIE_CONFLICT_CANCEL) == XIE_SAVE_CONFLICT,
           "external change is a conflict");
     CHECK(xie_doc_dirty(&doc), "cancel leaves the document dirty");
 
@@ -600,8 +599,8 @@ static void test_doc_conflict(void)
     disk_set(&after_write, "a\nb\n");
     xie_doc_saved(&doc, disk_observe(&after_write), 0);
     CHECK(!xie_doc_dirty(&doc), "overwrite clears dirty");
-    CHECK(xie_doc_save_decision(&doc, disk_observe(&after_write), XIE_CONFLICT_CANCEL)
-              == XIE_SAVE_WRITTEN,
+    CHECK(xie_doc_save_decision(&doc, disk_observe(&after_write), XIE_CONFLICT_CANCEL) ==
+              XIE_SAVE_WRITTEN,
           "after overwriting, the next save is clean");
     xie_doc_free(&doc);
 }
@@ -628,8 +627,7 @@ static void test_doc_reload(void)
     CHECK(m == 7 && memcmp(now, "remote\n", 7) == 0, "the document now holds the disk text");
 
     /* The conflict we just walked past is not reported again. */
-    CHECK(xie_doc_save_decision(&doc, disk_observe(&d), XIE_CONFLICT_CANCEL)
-              == XIE_SAVE_WRITTEN,
+    CHECK(xie_doc_save_decision(&doc, disk_observe(&d), XIE_CONFLICT_CANCEL) == XIE_SAVE_WRITTEN,
           "after reloading, saving is clean");
     xie_doc_free(&doc);
 }
@@ -644,8 +642,8 @@ static void test_doc_absent_disk(void)
 
     /* Deleted behind our back: a change from what we recorded, so a conflict,
      * never a silent clean write. */
-    CHECK(xie_doc_save_decision(&doc, (xie_disk_state){ 0, 0, 0 }, XIE_CONFLICT_CANCEL)
-              == XIE_SAVE_CONFLICT,
+    CHECK(xie_doc_save_decision(&doc, (xie_disk_state){0, 0, 0}, XIE_CONFLICT_CANCEL) ==
+              XIE_SAVE_CONFLICT,
           "a vanished file is a conflict");
     xie_doc_free(&doc);
 }
@@ -683,8 +681,8 @@ static void test_doc_title(void)
 
 /* Drive the history the way the editor does: record the edit, then apply it to
  * the buffer. The clock is an argument so the merge window is a test input. */
-static void undo_insert_n(xie_undo *u, xie_buffer *b, size_t pos, const char *s,
-                          size_t n, unsigned long long now_ms)
+static void undo_insert_n(xie_undo *u, xie_buffer *b, size_t pos, const char *s, size_t n,
+                          unsigned long long now_ms)
 {
     xie_undo_record(u, pos, NULL, 0, s, n, now_ms);
     xie_buf_insert(b, pos, s, n);
@@ -696,8 +694,7 @@ static void undo_insert(xie_undo *u, xie_buffer *b, size_t pos, const char *s,
     undo_insert_n(u, b, pos, s, strlen(s), now_ms);
 }
 
-static void undo_delete(xie_undo *u, xie_buffer *b, size_t pos, size_t n,
-                        unsigned long long now_ms)
+static void undo_delete(xie_undo *u, xie_buffer *b, size_t pos, size_t n, unsigned long long now_ms)
 {
     xie_undo_record(u, pos, b->data + pos, n, NULL, 0, now_ms);
     xie_buf_delete(b, pos, n);
@@ -1078,15 +1075,14 @@ static unsigned int fuzz_next(unsigned int *s)
 
 static void test_undo_fuzz(void)
 {
-    static const char seed_text[] =
-        "# Title\n"
-        "\n"
-        "A paragraph with \xE4\xB8\xAD\xE6\x96\x87 text.\n"
-        "\n"
-        "- one\n"
-        "- two\n"
-        "\n"
-        "> quote\n";
+    static const char seed_text[] = "# Title\n"
+                                    "\n"
+                                    "A paragraph with \xE4\xB8\xAD\xE6\x96\x87 text.\n"
+                                    "\n"
+                                    "- one\n"
+                                    "- two\n"
+                                    "\n"
+                                    "> quote\n";
     const size_t seed_len = sizeof(seed_text) - 1;
 
     xie_undo u;
@@ -1124,8 +1120,10 @@ static void test_undo_fuzz(void)
          * which is what makes merged runs happen; the rest land anywhere so a
          * bad merge cannot hide behind an orderly walk. */
         size_t pos;
-        if (r & 2u) pos = do_insert ? b.len : (b.len ? b.len - 1 : 0);
-        else pos = b.len ? (size_t)((r >> 8) % (b.len + 1)) : 0;
+        if (r & 2u)
+            pos = do_insert ? b.len : (b.len ? b.len - 1 : 0);
+        else
+            pos = b.len ? (size_t)((r >> 8) % (b.len + 1)) : 0;
 
         if (do_insert) {
             char add[8];

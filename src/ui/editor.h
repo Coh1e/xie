@@ -30,16 +30,16 @@ typedef struct {
 typedef struct {
     xie_buffer buf;
 
-    size_t caret;   /* byte offset, always on a code point boundary */
-    size_t anchor;  /* selection origin; == caret when nothing is selected */
-    float pref_x;   /* preferred x for up/down movement; < 0 means unset */
+    size_t caret;  /* byte offset, always on a code point boundary */
+    size_t anchor; /* selection origin; == caret when nothing is selected */
+    float pref_x;  /* preferred x for up/down movement; < 0 means unset */
 
     xie_line *lines;
     size_t nlines;
     size_t lines_cap;
     float line_h;
 
-    xie_blocks blocks;   /* block table, rebuilt lazily after edits */
+    xie_blocks blocks; /* block table, rebuilt lazily after edits */
     int blocks_stale;
     size_t lines_rebuilt; /* how many line layouts have been built */
 
@@ -95,11 +95,8 @@ void xie_ed_break_undo(xie_editor *e);
 void xie_ed_undo_depth(const xie_editor *e, size_t *undoable, size_t *redoable);
 
 void xie_ed_viewport(xie_editor *e, float w, float h);
-void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
-                  ID2D1SolidColorBrush *text,
-                  ID2D1SolidColorBrush *sel,
-                  ID2D1SolidColorBrush *accent,
-                  float ox, float oy);
+void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt, ID2D1SolidColorBrush *text,
+                  ID2D1SolidColorBrush *sel, ID2D1SolidColorBrush *accent, float ox, float oy);
 
 void xie_ed_key(xie_editor *e, UINT vk, int ctrl, int shift);
 void xie_ed_char(xie_editor *e, WCHAR ch);
@@ -117,26 +114,26 @@ void xie_ed_caret_metrics(xie_editor *e, float *x, float *y, float *height);
 
 /* Layout position of UTF-16 unit `char_pos` within the current composition
  * string (0 = composition start). Used to answer IMR_QUERYCHARPOSITION. */
-void xie_ed_composition_point(xie_editor *e, UINT32 char_pos,
-                              float *x, float *y, float *height);
+void xie_ed_composition_point(xie_editor *e, UINT32 char_pos, float *x, float *y, float *height);
 
 /* Number of selection rects drawn by the last paint (F12 diagnostics). */
 int xie_ed_last_sel_rects(void);
 
 /* Test/diagnostic accessors: line table geometry and a headless count of the
  * selection rects the current viewport would draw. */
-size_t xie_ed_line_count(const xie_editor *e);                /* test seam */
-void xie_ed_line_span(const xie_editor *e, size_t index, size_t *start, size_t *len); /* test seam */
-int xie_ed_sel_rects_for_view(xie_editor *e);              /* test seam */
+size_t xie_ed_line_count(const xie_editor *e); /* test seam */
+void xie_ed_line_span(const xie_editor *e, size_t index, size_t *start,
+                      size_t *len);           /* test seam */
+int xie_ed_sel_rects_for_view(xie_editor *e); /* test seam */
 
 /* Block table access (built lazily; safe to call at any time). */
 size_t xie_ed_block_count(xie_editor *e);
-const xie_block *xie_ed_block_at(xie_editor *e, size_t index);  /* test seam */
+const xie_block *xie_ed_block_at(xie_editor *e, size_t index); /* test seam */
 
 /* Number of line layouts built since the last reset; used to prove that an
  * edit only re-lays out the block it touched. */
-size_t xie_ed_lines_rebuilt(const xie_editor *e);          /* test seam */
-void xie_ed_reset_lines_rebuilt(xie_editor *e);            /* test seam */
+size_t xie_ed_lines_rebuilt(const xie_editor *e); /* test seam */
+void xie_ed_reset_lines_rebuilt(xie_editor *e);   /* test seam */
 
 /* Build everything the next paint needs for the current viewport: the block
  * table and a text layout for each visible line. Returns how many line layouts

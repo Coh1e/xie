@@ -3,7 +3,7 @@
 #include <string.h>
 #include <wchar.h>
 
-typedef BOOL (WINAPI *PfnSetDpiAwarenessContext)(HANDLE);
+typedef BOOL(WINAPI *PfnSetDpiAwarenessContext)(HANDLE);
 
 static void enable_per_monitor_v2(void)
 {

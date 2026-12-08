@@ -17,8 +17,8 @@
 
 /* comdlg32 on recent Windows is version 6; OFN_EXPLORER asks for the shell's
  * common dialog rather than the Windows 3.1 list box. */
-#define XIE_OFN_FLAGS (OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | \
-                       OFN_HIDEREADONLY | OFN_NOCHANGEDIR)
+#define XIE_OFN_FLAGS                                                                              \
+    (OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR)
 
 int xie_sys_open_dialog(HWND owner, WCHAR *path, size_t cap)
 {
@@ -46,8 +46,8 @@ int xie_sys_save_dialog(HWND owner, WCHAR *path, size_t cap)
     ofn.nMaxFile = (DWORD)cap;
     ofn.lpstrTitle = L"\x53E6\x5B58\x4E3A"; /* 另存为 */
     ofn.lpstrDefExt = L"md";
-    ofn.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST |
-                OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    ofn.Flags =
+        OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
     path[0] = 0;
     return GetSaveFileNameW(&ofn) ? 1 : 0;
 }
@@ -58,8 +58,8 @@ int xie_sys_read(const WCHAR *path, char **bytes, size_t *len, DWORD *err)
     *len = 0;
     if (err) *err = 0;
 
-    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
         if (err) *err = GetLastError();
         return -1;
@@ -133,8 +133,7 @@ static int make_temp_name(const WCHAR *path, WCHAR *out, size_t cap)
     LARGE_INTEGER tick;
     QueryPerformanceCounter(&tick);
     int n = _snwprintf(out, cap, L"%ls.xie-tmp-%lu-%llx", path,
-                       (unsigned long)GetCurrentProcessId(),
-                       (unsigned long long)tick.QuadPart);
+                       (unsigned long)GetCurrentProcessId(), (unsigned long long)tick.QuadPart);
     return (n > 0 && (size_t)n < cap) ? 0 : -1;
 }
 

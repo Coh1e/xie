@@ -40,16 +40,16 @@ typedef struct {
 /* One undoable action: the reverse patch of a single edit, or of a run of
  * edits merged as described above. */
 typedef struct {
-    unsigned long long id; /* identity, not index: the save point is one of these */
-    size_t pos;            /* where the edit happened, in buffer bytes */
-    xie_byte_run removed;  /* bytes the edit removed; empty when it only inserted */
-    xie_byte_run inserted; /* bytes the edit inserted; empty when it only deleted */
+    unsigned long long id;       /* identity, not index: the save point is one of these */
+    size_t pos;                  /* where the edit happened, in buffer bytes */
+    xie_byte_run removed;        /* bytes the edit removed; empty when it only inserted */
+    xie_byte_run inserted;       /* bytes the edit inserted; empty when it only deleted */
     unsigned long long stamp_ms; /* time of the last edit folded into this action */
 } xie_undo_action;
 
 typedef struct {
     xie_undo_action *actions;
-    size_t count;  /* actions on the branch, redo ones included */
+    size_t count; /* actions on the branch, redo ones included */
     size_t cap;
     size_t cursor; /* actions applied; actions[cursor..count) are redoable */
     unsigned long long next_id;
@@ -69,9 +69,8 @@ void xie_undo_reset(xie_undo *u);
  * be valid for this call; the editor passes a pointer into the buffer and calls
  * this before mutating it. A no-op edit records nothing. Returns 0, or -1 on
  * allocation failure (the edit then stays outside the history). */
-int xie_undo_record(xie_undo *u, size_t pos, const char *removed,
-                    size_t removed_len, const char *inserted, size_t inserted_len,
-                    unsigned long long now_ms);
+int xie_undo_record(xie_undo *u, size_t pos, const char *removed, size_t removed_len,
+                    const char *inserted, size_t inserted_len, unsigned long long now_ms);
 
 /* The current action is complete: the next edit starts a new one even if it
  * would have merged. Used on focus loss and around a paste; a file switch

@@ -32,7 +32,7 @@ typedef struct {
     IDWriteTextFormat *fmt_debug;
     xie_editor ed;
     xie_document doc; /* the open file: path, style, dirty flag (ADR-0008) */
-    double open_ms;       /* last open, up to the first paint (F12 overlay) */
+    double open_ms;   /* last open, up to the first paint (F12 overlay) */
     UINT dpi;
     float scale; /* dpi / 96: DIP -> client pixel */
     int dragging;
@@ -68,7 +68,7 @@ static const char kSample[] =
 
 /* ---------------------------------------------------------------- DPI */
 
-typedef UINT (WINAPI *PfnGetDpiForWindow)(HWND);
+typedef UINT(WINAPI *PfnGetDpiForWindow)(HWND);
 
 static UINT app_query_dpi(HWND hwnd)
 {
@@ -95,10 +95,22 @@ static void app_update_dpi(HWND hwnd)
 
 static void app_release_rt(void)
 {
-    if (g.brush_text) { ID2D1SolidColorBrush_Release(g.brush_text); g.brush_text = NULL; }
-    if (g.brush_sel) { ID2D1SolidColorBrush_Release(g.brush_sel); g.brush_sel = NULL; }
-    if (g.brush_accent) { ID2D1SolidColorBrush_Release(g.brush_accent); g.brush_accent = NULL; }
-    if (g.rt) { ID2D1HwndRenderTarget_Release(g.rt); g.rt = NULL; }
+    if (g.brush_text) {
+        ID2D1SolidColorBrush_Release(g.brush_text);
+        g.brush_text = NULL;
+    }
+    if (g.brush_sel) {
+        ID2D1SolidColorBrush_Release(g.brush_sel);
+        g.brush_sel = NULL;
+    }
+    if (g.brush_accent) {
+        ID2D1SolidColorBrush_Release(g.brush_accent);
+        g.brush_accent = NULL;
+    }
+    if (g.rt) {
+        ID2D1HwndRenderTarget_Release(g.rt);
+        g.rt = NULL;
+    }
 }
 
 static void app_release_all(void)
@@ -106,35 +118,44 @@ static void app_release_all(void)
     app_release_rt();
     xie_ed_free(&g.ed);
     xie_doc_free(&g.doc);
-    if (g.fmt_body) { IDWriteTextFormat_Release(g.fmt_body); g.fmt_body = NULL; }
-    if (g.fmt_debug) { IDWriteTextFormat_Release(g.fmt_debug); g.fmt_debug = NULL; }
-    if (g.dw_factory) { IDWriteFactory_Release(g.dw_factory); g.dw_factory = NULL; }
-    if (g.d2d_factory) { ID2D1Factory_Release(g.d2d_factory); g.d2d_factory = NULL; }
+    if (g.fmt_body) {
+        IDWriteTextFormat_Release(g.fmt_body);
+        g.fmt_body = NULL;
+    }
+    if (g.fmt_debug) {
+        IDWriteTextFormat_Release(g.fmt_debug);
+        g.fmt_debug = NULL;
+    }
+    if (g.dw_factory) {
+        IDWriteFactory_Release(g.dw_factory);
+        g.dw_factory = NULL;
+    }
+    if (g.d2d_factory) {
+        ID2D1Factory_Release(g.d2d_factory);
+        g.d2d_factory = NULL;
+    }
 }
 
 static HRESULT app_create_devices(void)
 {
-    HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,
-                                   &IID_ID2D1Factory, NULL,
+    HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &IID_ID2D1Factory, NULL,
                                    (void **)&g.d2d_factory);
     if (FAILED(hr)) return hr;
 
-    hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
-                             &XIE_IID_IDWriteFactory,
+    hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, &XIE_IID_IDWriteFactory,
                              (IUnknown **)&g.dw_factory);
     if (FAILED(hr)) return hr;
 
-    hr = IDWriteFactory_CreateTextFormat(g.dw_factory, L"Segoe UI", NULL,
-            DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"zh-CN", &g.fmt_body);
+    hr = IDWriteFactory_CreateTextFormat(g.dw_factory, L"Segoe UI", NULL, DWRITE_FONT_WEIGHT_NORMAL,
+                                         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                         15.0f, L"zh-CN", &g.fmt_body);
     if (FAILED(hr)) return hr;
 
-    IDWriteTextFormat_SetLineSpacing(g.fmt_body, DWRITE_LINE_SPACING_METHOD_UNIFORM,
-                                     24.0f, 18.0f);
+    IDWriteTextFormat_SetLineSpacing(g.fmt_body, DWRITE_LINE_SPACING_METHOD_UNIFORM, 24.0f, 18.0f);
 
-    IDWriteFactory_CreateTextFormat(g.dw_factory, L"Consolas", NULL,
-            DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"en-US", &g.fmt_debug);
+    IDWriteFactory_CreateTextFormat(g.dw_factory, L"Consolas", NULL, DWRITE_FONT_WEIGHT_NORMAL,
+                                    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0f,
+                                    L"en-US", &g.fmt_debug);
     return S_OK;
 }
 
@@ -210,8 +231,7 @@ static void app_paint(HWND hwnd)
         D2D1_COLOR_F bg = {0.98f, 0.98f, 0.97f, 1.0f};
         ID2D1RenderTarget_Clear(rt, &bg);
 
-        xie_ed_paint(&g.ed, rt, g.brush_text, g.brush_sel, g.brush_accent,
-                     XIE_TEXT_X, XIE_TEXT_Y);
+        xie_ed_paint(&g.ed, rt, g.brush_text, g.brush_sel, g.brush_accent, XIE_TEXT_X, XIE_TEXT_Y);
 
         if (g_debug) app_paint_debug(rt);
 
@@ -253,8 +273,7 @@ static void app_load_image(const WCHAR *path, const xie_file_image *img,
     xie_ed_set_text(&g.ed, img->text ? img->text : "", img->len);
 
     const WCHAR *name = xie_sys_base_name(path);
-    xie_doc_opened(&g.doc, name, path, img->text ? img->text : "", img->len,
-                   img->eol, *state);
+    xie_doc_opened(&g.doc, name, path, img->text ? img->text : "", img->len, img->eol, *state);
     app_refresh_title();
 }
 
@@ -280,8 +299,8 @@ static void app_error(LPCWSTR what, DWORD err)
  * the three cannot disagree about what "the bytes on disk" means.
  * Returns 0 on success; the caller frees *img. `what` is the message shown on
  * failure (the Win32 error is appended). */
-static int app_read_image(const WCHAR *path, xie_file_image *img,
-                          xie_disk_state *state, LPCWSTR what)
+static int app_read_image(const WCHAR *path, xie_file_image *img, xie_disk_state *state,
+                          LPCWSTR what)
 {
     char *bytes = NULL;
     size_t n = 0;
@@ -350,8 +369,7 @@ static xie_conflict_choice app_ask_conflict(void)
                g.doc.path ? g.doc.path : L"");
     msg[511] = 0;
 
-    int r = MessageBoxW(g.hwnd, msg,
-                        L"\u51B2\u7A81", /* conflict */
+    int r = MessageBoxW(g.hwnd, msg, L"\u51B2\u7A81", /* conflict */
                         MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3);
     if (r == IDYES) return XIE_CONFLICT_OVERWRITE;
     if (r == IDNO) return XIE_CONFLICT_RELOAD;
@@ -462,7 +480,7 @@ static int app_cmd_save_as(void)
     size_t n = 0;
     const char *text = xie_ed_text(&g.ed, &n);
     xie_doc_opened(&g.doc, xie_sys_base_name(path), path, text, n, g.doc.eol,
-                   (xie_disk_state){ 0, 0, 0 });
+                   (xie_disk_state){0, 0, 0});
     return app_write_path(g.doc.path);
 }
 
@@ -499,8 +517,8 @@ static void ime_read(HWND hwnd, LPARAM flags)
     }
 
     if ((flags & GCS_COMPSTR) != 0) {
-        LONG bytes = ImmGetCompositionStringW(himc, GCS_COMPSTR, buf,
-                                              (DWORD)(sizeof(buf) - sizeof(WCHAR)));
+        LONG bytes =
+            ImmGetCompositionStringW(himc, GCS_COMPSTR, buf, (DWORD)(sizeof(buf) - sizeof(WCHAR)));
         if (bytes >= 0) {
             UINT32 n = (UINT32)(bytes / (LONG)sizeof(WCHAR));
             buf[n] = 0;
@@ -590,16 +608,14 @@ static void app_paint_debug(ID2D1RenderTarget *rt)
              L"layout_w=%.1f  cand_off=(%d,%d)  sel_rects=%d\n"
              L"open=%.1f ms  dirty=%d  undo=%zu redo=%zu  eol=%ls  file=%ls\n"
              L"[Ctrl/Shift+wheel while composing]",
-             g.dpi, g.scale, xie_ed_composing(&g.ed), g.ed.comp_len, g_ime_syncs,
-             (long)c.x, (long)c.y, (long)s.x, (long)s.y, g.ed.scroll,
-             g.ed.layout_width, g_cand_dx, g_cand_dy, xie_ed_last_sel_rects(),
-             g.open_ms, xie_doc_dirty(&g.doc), undoable, redoable,
-             g.doc.eol == XIE_EOL_CRLF ? L"crlf" : L"lf",
-             g.doc.name ? g.doc.name : L"(none)");
+             g.dpi, g.scale, xie_ed_composing(&g.ed), g.ed.comp_len, g_ime_syncs, (long)c.x,
+             (long)c.y, (long)s.x, (long)s.y, g.ed.scroll, g.ed.layout_width, g_cand_dx, g_cand_dy,
+             xie_ed_last_sel_rects(), g.open_ms, xie_doc_dirty(&g.doc), undoable, redoable,
+             g.doc.eol == XIE_EOL_CRLF ? L"crlf" : L"lf", g.doc.name ? g.doc.name : L"(none)");
 
     IDWriteTextLayout *lay = NULL;
-    IDWriteFactory_CreateTextLayout(g.dw_factory, buf, (UINT32)wcslen(buf),
-                                    g.fmt_debug, 880.0f, 220.0f, &lay);
+    IDWriteFactory_CreateTextLayout(g.dw_factory, buf, (UINT32)wcslen(buf), g.fmt_debug, 880.0f,
+                                    220.0f, &lay);
     if (!lay) return;
 
     D2D1_RECT_F box;
@@ -669,8 +685,8 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g.hwnd = hwnd;
         app_update_dpi(hwnd);
         if (FAILED(app_create_devices())) {
-            MessageBoxW(hwnd, L"\u521d\u59cb\u5316 Direct2D/DirectWrite \u5931\u8d25",
-                        L"xie", MB_ICONERROR);
+            MessageBoxW(hwnd, L"\u521d\u59cb\u5316 Direct2D/DirectWrite \u5931\u8d25", L"xie",
+                        MB_ICONERROR);
             return -1;
         }
         xie_ed_init(&g.ed, g.dw_factory, g.fmt_body);
@@ -696,8 +712,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_DPICHANGED: {
         RECT *rc = (RECT *)lp;
-        SetWindowPos(hwnd, NULL, rc->left, rc->top,
-                     rc->right - rc->left, rc->bottom - rc->top,
+        SetWindowPos(hwnd, NULL, rc->left, rc->top, rc->right - rc->left, rc->bottom - rc->top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
         app_update_dpi(hwnd);
         if (g.rt) ID2D1HwndRenderTarget_SetDpi(g.rt, (float)g.dpi, (float)g.dpi);
@@ -751,12 +766,24 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (g_debug && (GetKeyState(VK_MENU) & 0x8000) != 0) {
                 const int step = 4;
                 switch (wp) {
-                case VK_UP: g_cand_dy -= step; break;
-                case VK_DOWN: g_cand_dy += step; break;
-                case VK_LEFT: g_cand_dx -= step; break;
-                case VK_RIGHT: g_cand_dx += step; break;
-                case '0': g_cand_dx = 0; g_cand_dy = 0; break;
-                default: return DefWindowProcW(hwnd, msg, wp, lp);
+                case VK_UP:
+                    g_cand_dy -= step;
+                    break;
+                case VK_DOWN:
+                    g_cand_dy += step;
+                    break;
+                case VK_LEFT:
+                    g_cand_dx -= step;
+                    break;
+                case VK_RIGHT:
+                    g_cand_dx += step;
+                    break;
+                case '0':
+                    g_cand_dx = 0;
+                    g_cand_dy = 0;
+                    break;
+                default:
+                    return DefWindowProcW(hwnd, msg, wp, lp);
                 }
                 ime_sync(hwnd);
                 InvalidateRect(hwnd, NULL, FALSE);
@@ -769,9 +796,16 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         /* File commands come before the editor's keys, and before the dirty
          * sync below, because they replace the document. */
-        if (ctrl && wp == 'O') { app_cmd_open(); InvalidateRect(hwnd, NULL, FALSE); return 0; }
+        if (ctrl && wp == 'O') {
+            app_cmd_open();
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
         if (ctrl && wp == 'S') {
-            if (shift) app_cmd_save_as(); else app_cmd_save();
+            if (shift)
+                app_cmd_save_as();
+            else
+                app_cmd_save();
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         }
@@ -782,8 +816,10 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int undo_key = ctrl && wp == 'Z' && !shift;
             int redo_key = ctrl && ((wp == 'Z' && shift) || (wp == 'Y' && !shift));
             if (undo_key || redo_key) {
-                if (redo_key) xie_ed_redo(&g.ed);
-                else xie_ed_undo(&g.ed);
+                if (redo_key)
+                    xie_ed_redo(&g.ed);
+                else
+                    xie_ed_undo(&g.ed);
                 app_sync_dirty();
                 InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
@@ -808,8 +844,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SetCapture(hwnd);
         g.dragging = 1;
         int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-        xie_ed_click(&g.ed, (float)GET_X_LPARAM(lp) / g.scale,
-                     (float)GET_Y_LPARAM(lp) / g.scale,
+        xie_ed_click(&g.ed, (float)GET_X_LPARAM(lp) / g.scale, (float)GET_Y_LPARAM(lp) / g.scale,
                      XIE_TEXT_X, XIE_TEXT_Y, shift);
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
@@ -818,8 +853,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_MOUSEMOVE:
         if (g.dragging) {
             xie_ed_click(&g.ed, (float)GET_X_LPARAM(lp) / g.scale,
-                         (float)GET_Y_LPARAM(lp) / g.scale,
-                         XIE_TEXT_X, XIE_TEXT_Y, 1);
+                         (float)GET_Y_LPARAM(lp) / g.scale, XIE_TEXT_X, XIE_TEXT_Y, 1);
             InvalidateRect(hwnd, NULL, FALSE);
         }
         return 0;
@@ -835,15 +869,13 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
         /* IME swallows Alt+arrows, so calibration rides the wheel instead:
          * Ctrl+wheel nudges vertically, Shift+wheel horizontally. */
-        if (g_debug && xie_ed_composing(&g.ed) &&
-            (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+        if (g_debug && xie_ed_composing(&g.ed) && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
             g_cand_dy -= (delta / 120) * 4;
             ime_sync(hwnd);
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         }
-        if (g_debug && xie_ed_composing(&g.ed) &&
-            (GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+        if (g_debug && xie_ed_composing(&g.ed) && (GetKeyState(VK_SHIFT) & 0x8000) != 0) {
             g_cand_dx -= (delta / 120) * 4;
             ime_sync(hwnd);
             InvalidateRect(hwnd, NULL, FALSE);
@@ -914,8 +946,8 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
  * file whose exact bytes it knows (sysfile only writes atomically). */
 static int smoke_put(const WCHAR *path, const char *bytes, size_t n)
 {
-    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
-                           FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE h =
+        CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return -1;
     DWORD put = 0;
     BOOL ok = WriteFile(h, bytes, (DWORD)n, &put, NULL);
@@ -972,9 +1004,15 @@ static int xie_smoke_file_round_trip(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     size_t raw_len = 0;
     DWORD err = 0;
     if (xie_sys_read(path_lf, &raw, &raw_len, &err) != 0) goto out;
-    if (xie_file_decode(raw, raw_len, &img) != 0) { free(raw); goto out; }
+    if (xie_file_decode(raw, raw_len, &img) != 0) {
+        free(raw);
+        goto out;
+    }
     free(raw);
-    if (img.eol != XIE_EOL_LF) { xie_file_image_free(&img); goto out; }
+    if (img.eol != XIE_EOL_LF) {
+        xie_file_image_free(&img);
+        goto out;
+    }
 
     xie_ed_set_text(&ed, img.text, img.len);
     ed.caret = ed.buf.len;
@@ -1008,9 +1046,15 @@ static int xie_smoke_file_round_trip(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     xie_file_image img2;
     xie_file_image_init(&img2);
     if (xie_sys_read(path_crlf, &raw, &raw_len, &err) != 0) goto out;
-    if (xie_file_decode(raw, raw_len, &img2) != 0) { free(raw); goto out; }
+    if (xie_file_decode(raw, raw_len, &img2) != 0) {
+        free(raw);
+        goto out;
+    }
     free(raw);
-    if (img2.eol != XIE_EOL_CRLF) { xie_file_image_free(&img2); goto out; }
+    if (img2.eol != XIE_EOL_CRLF) {
+        xie_file_image_free(&img2);
+        goto out;
+    }
 
     xie_ed_set_text(&ed, img2.text, img2.len);
     ed.caret = ed.buf.len;
@@ -1040,8 +1084,7 @@ static int xie_smoke_file_round_trip(IDWriteFactory *dw, IDWriteTextFormat *fmt)
 
     xie_document doc;
     xie_doc_init(&doc);
-    xie_doc_opened(&doc, L"crlf.md", path_crlf, "one\ntwo\nthree\n", 14,
-                   XIE_EOL_CRLF, opened);
+    xie_doc_opened(&doc, L"crlf.md", path_crlf, "one\ntwo\nthree\n", 14, XIE_EOL_CRLF, opened);
     xie_doc_set_dirty(&doc, 1);
 
     /* With somebody else's bytes on disk now, a save is a conflict... */
@@ -1060,8 +1103,7 @@ static int xie_smoke_file_round_trip(IDWriteFactory *dw, IDWriteTextFormat *fmt)
 
     /* Untouched disk: the same document saves with no conflict at all. */
     xie_doc_init(&doc);
-    xie_doc_opened(&doc, L"crlf.md", path_crlf, "one\ntwo\nthree\n", 14,
-                   XIE_EOL_CRLF, changed);
+    xie_doc_opened(&doc, L"crlf.md", path_crlf, "one\ntwo\nthree\n", 14, XIE_EOL_CRLF, changed);
     xie_doc_set_dirty(&doc, 1);
     xie_save_result plan = xie_doc_save_decision(&doc, changed, XIE_CONFLICT_CANCEL);
     xie_doc_free(&doc);
@@ -1178,7 +1220,7 @@ static int xie_smoke_undo(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     /* An IME commit is its own action: undo takes the committed word back and
      * leaves the ASCII typed before it alone. Both are single records, so this
      * does not depend on the merge window either. */
-    static const WCHAR han[] = { 0x4E2D }; /* 中 */
+    static const WCHAR han[] = {0x4E2D}; /* 中 */
     xie_ed_set_text(&ed, "x", 1);
     ed.caret = ed.anchor = 1;
     xie_ed_char(&ed, L'y');
@@ -1299,7 +1341,10 @@ int xie_smoke(void)
         for (size_t i = 0; i < nlines; i++) {
             size_t s = 0, l = 0;
             xie_ed_line_span(&ed, i, &s, &l);
-            if (s != expect) { rc = 7; break; }
+            if (s != expect) {
+                rc = 7;
+                break;
+            }
             expect = s + l;
             if (i + 1 < nlines) expect += 1;
         }
@@ -1382,10 +1427,10 @@ static int wic_save_png(IWICBitmap *bmp, const char *path)
     if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 512) > 0 &&
         SUCCEEDED(IWICImagingFactory_CreateStream(factory, &stream)) &&
         SUCCEEDED(IWICStream_InitializeFromFilename(stream, wpath, GENERIC_WRITE)) &&
-        SUCCEEDED(IWICImagingFactory_CreateEncoder(factory, &GUID_ContainerFormatPng,
-                                                   NULL, &encoder)) &&
-        SUCCEEDED(IWICBitmapEncoder_Initialize(encoder, (IStream *)stream,
-                                               WICBitmapEncoderNoCache)) &&
+        SUCCEEDED(
+            IWICImagingFactory_CreateEncoder(factory, &GUID_ContainerFormatPng, NULL, &encoder)) &&
+        SUCCEEDED(
+            IWICBitmapEncoder_Initialize(encoder, (IStream *)stream, WICBitmapEncoderNoCache)) &&
         SUCCEEDED(IWICBitmapEncoder_CreateNewFrame(encoder, &frame, NULL)) &&
         SUCCEEDED(IWICBitmapFrameEncode_Initialize(frame, NULL)) &&
         SUCCEEDED(IWICBitmapFrameEncode_WriteSource(frame, (IWICBitmapSource *)bmp, NULL)) &&
@@ -1445,7 +1490,7 @@ int xie_shot(const char *path, const xie_shot_ops *ops)
             xie_ed_init(&ed, g.dw_factory, g.fmt_body);
             xie_ed_set_text(&ed, kSample, sizeof(kSample) - 1);
             xie_ed_viewport(&ed, (float)W - XIE_TEXT_X * 2.0f, (float)H - XIE_TEXT_Y * 2.0f);
-            ed.anchor = 0;      /* show a selection in the shot */
+            ed.anchor = 0; /* show a selection in the shot */
             ed.caret = 40;
             if (ed.caret > ed.buf.len) ed.caret = ed.buf.len;
             ed.caret_on = 1;
@@ -1613,10 +1658,10 @@ static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     DeleteFileW(path);
 
     if (best < 1e8) {
-        fprintf(f, "\n%8s %11s %11s %11s %11s %11s %11s\n",
-                "file", "open_ms", "read", "decode", "install", "first frame", "lines");
-        fprintf(f, "%8s %11.2f %11.2f %11.2f %11.2f %11.2f %11zu\n",
-                "1 MB", best, t_read, t_decode, t_install, t_frame, nlines);
+        fprintf(f, "\n%8s %11s %11s %11s %11s %11s %11s\n", "file", "open_ms", "read", "decode",
+                "install", "first frame", "lines");
+        fprintf(f, "%8s %11.2f %11.2f %11.2f %11.2f %11.2f %11zu\n", "1 MB", best, t_read, t_decode,
+                t_install, t_frame, nlines);
     }
     fclose(f);
 }
@@ -1642,10 +1687,8 @@ int xie_window_run(HINSTANCE inst, int show)
 
     if (!RegisterClassExW(&wc)) return 1;
 
-    HWND hwnd = CreateWindowExW(0, XIE_CLASS_NAME, L"xie",
-                                WS_OVERLAPPEDWINDOW,
-                                CW_USEDEFAULT, CW_USEDEFAULT, 1100, 760,
-                                NULL, NULL, inst, NULL);
+    HWND hwnd = CreateWindowExW(0, XIE_CLASS_NAME, L"xie", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
+                                CW_USEDEFAULT, 1100, 760, NULL, NULL, inst, NULL);
     if (!hwnd) return 1;
 
     ShowWindow(hwnd, show);

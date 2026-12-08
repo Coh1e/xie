@@ -23,13 +23,17 @@ build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
 
 ## 验证入口
 
-- `tools/check.ps1` —— 构建 + 自检 + 死 API 检查；不带参数还会跑性能预算（`-Fast` 跳过 bench）
+- `tools/check.ps1` —— 构建 + 编码/格式/死 API 检查 + 自检；不带参数还会跑性能预算（`-Fast` 跳过 bench）
 - `tools/commit.ps1 -Message "..."` —— 跑 `check.ps1 -Fast`，通过才提交。
   pre-commit 钩子是 `sh` 脚本，沙箱里 `sh` 起不来（`Win32 error 5`），git 会直接拒绝提交；
   用这个脚本走同一条检查，别用 `git -c core.hooksPath=` 绕（那才是真的跳过检查）
 - 变异验证（临时改坏源码再复原）后先强制重编：删对应 `.obj`，或
   `cmake --build build-check --clean-first`。同一秒内复原的文件 mtime 可能不新于旧目标文件，
   make 会静默复用改坏的 obj，把"修复无效"演成假象。
+- 格式：`tools/format.ps1` 按 `.clang-format` 重排所有 `.c/.h`；`check.ps1` 在找到
+  clang-format 时拒绝未格式化的文件（找不到只打印 skip；CI 跳过，因为 runner 的版本不固定）。
+  版本要和 `.clang-format` 匹配（当前 23.1.1）；VS Code 的 C/C++ 扩展自带一份，
+  也可用 `$env:CLANG_FORMAT` 指定。
 - `--smoke` 无窗口自检；`--bench` 把分段耗时写到 `bench.txt`
 - `--shot out.png [--type <文本>] [--select <a>,<b>] [--scroll <dips>]` —— 把一帧渲染成 PNG。
   **看界面用这个，不要让人去截图**；带上状态参数就能核对选区、滚动、输入后的画面
