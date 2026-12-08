@@ -12,9 +12,13 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
 # The process that spawned this shell may carry a stale PATH (Scoop rewrites the
-# user PATH when a package is added or replaced). Re-read it from the registry.
+# user PATH when a package is added or replaced). Prepend the registry copy so
+# the tools it names win, but KEEP the inherited PATH: CI (msys2/setup-msys2)
+# and other launchers inject their toolchain through the environment only, and
+# overwriting would drop it and fail to find gcc.
 $env:PATH = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' +
-            [Environment]::GetEnvironmentVariable('Path', 'Machine')
+            [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
+            $env:PATH
 
 function Invoke-Xie {
     param([string]$Exe, [string]$Arguments)
