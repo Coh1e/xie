@@ -358,6 +358,16 @@ static void sel_range(const xie_editor *e, size_t *a, size_t *b)
     *b = e->anchor < e->caret ? e->caret : e->anchor;
 }
 
+/* Paint draws the highlight whenever the buffer holds a selection. A live IME
+ * composition is an overlay on the caret line, not a reason to hide what the
+ * commit will replace. */
+static int ed_has_selection(const xie_editor *e)
+{
+    size_t a = 0, b = 0;
+    sel_range(e, &a, &b);
+    return b > a;
+}
+
 void xie_ed_caret_metrics(xie_editor *e, float *x, float *y, float *height)
 {
     *x = 0.0f;
@@ -957,6 +967,31 @@ void xie_ed_line_span(const xie_editor *e, size_t index, size_t *start, size_t *
     }
 }
 
+/* One selection range in layout coordinates; `rt` may be NULL to only count. */
+static int ed_hit_range(IDWriteTextLayout *lay, UINT32 start, UINT32 len, float ox, float top,
+                        ID2D1RenderTarget *rt, ID2D1SolidColorBrush *sel)
+{
+    if (len == 0) return 0;
+
+    DWRITE_HIT_TEST_METRICS rects[64];
+    UINT32 got = 0;
+    if (FAILED(IDWriteTextLayout_HitTestTextRange(lay, start, len, ox, top, rects, 64, &got))) {
+        return 0;
+    }
+
+    if (rt) {
+        for (UINT32 k = 0; k < got; k++) {
+            D2D1_RECT_F r;
+            r.left = rects[k].left;
+            r.top = rects[k].top;
+            r.right = rects[k].left + rects[k].width;
+            r.bottom = rects[k].top + rects[k].height;
+            ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)sel);
+        }
+    }
+    return (int)got;
+}
+
 /* Selection rects for one line; `rt` may be NULL to only count them. */
 static int ed_line_sel_rects(xie_editor *e, size_t i, size_t a, size_t b, float ox, float top,
                              ID2D1RenderTarget *rt, ID2D1SolidColorBrush *sel)
@@ -975,30 +1010,33 @@ static int ed_line_sel_rects(xie_editor *e, size_t i, size_t a, size_t b, float 
     UINT32 ua = (UINT32)u16_of_byte(e->buf.data + l->start, l->len, lo - l->start);
     UINT32 ub = (UINT32)u16_of_byte(e->buf.data + l->start, l->len, hi - l->start);
 
-    DWRITE_HIT_TEST_METRICS rects[64];
-    UINT32 got = 0;
-    if (FAILED(IDWriteTextLayout_HitTestTextRange(lay, ua, ub - ua, ox, top, rects, 64, &got))) {
-        return 0;
+    /* A composing caret line is drawn from comp_lay, with the composition
+     * spliced in at the caret. Map the base-text offsets through that splice so
+     * the highlight stays on the glyphs it selects; a selection that spans the
+     * caret becomes two runs with the composition between them. */
+    if (e->composing && e->comp_lay && e->comp_line == (int)i && e->comp_len > 0) {
+        size_t caret = e->caret;
+        if (caret < l->start) caret = l->start;
+        if (caret > line_end) caret = line_end;
+        UINT32 cu = (UINT32)u16_of_byte(e->buf.data + l->start, l->len, caret - l->start);
+
+        if (ub <= cu) return ed_hit_range(lay, ua, ub - ua, ox, top, rt, sel);
+        if (ua >= cu) return ed_hit_range(lay, ua + e->comp_len, ub - ua, ox, top, rt, sel);
+
+        int total = ed_hit_range(lay, ua, cu - ua, ox, top, rt, sel);
+        total += ed_hit_range(lay, cu + e->comp_len, ub - cu, ox, top, rt, sel);
+        return total;
     }
 
-    if (rt) {
-        for (UINT32 k = 0; k < got; k++) {
-            D2D1_RECT_F r;
-            r.left = rects[k].left;
-            r.top = rects[k].top;
-            r.right = rects[k].left + rects[k].width;
-            r.bottom = rects[k].top + rects[k].height;
-            ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)sel);
-        }
-    }
-    return (int)got;
+    return ed_hit_range(lay, ua, ub - ua, ox, top, rt, sel);
 }
 
 int xie_ed_sel_rects_for_view(xie_editor *e)
 {
+    if (e->nlines == 0 || !ed_has_selection(e)) return 0;
+
     size_t a = 0, b = 0;
     sel_range(e, &a, &b);
-    if (b <= a || e->nlines == 0) return 0;
 
     int first = (int)(e->scroll / e->line_h);
     if (first < 0) first = 0;
@@ -1059,7 +1097,7 @@ void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt, ID2D1SolidColorBrush *te
 
     size_t a = 0, b = 0;
     sel_range(e, &a, &b);
-    int has_sel = (b > a) && !e->composing;
+    int has_sel = ed_has_selection(e);
 
     int first, last;
     ed_visible_lines(e, &first, &last);

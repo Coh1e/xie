@@ -1296,6 +1296,131 @@ static int xie_smoke_save_point(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     return rc;
 }
 
+/* The selection stays visible while the IME composes: the buffer still holds
+ * it, and the user has to see what the commit will replace. Also pins that a
+ * composition does not touch the buffer, that commit replaces the selection,
+ * and that cancel (Esc) leaves both the text and the selection alone. */
+static int xie_smoke_ime_selection(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    int rc = 0;
+    static const WCHAR pinyin[] = {L's', L'h', L'i', L'j', L'i', L'e'};
+    static const WCHAR han[] = {0x4E16, 0x754C}; /* 世界 */
+    static const char expected[] = "hello \xE4\xB8\x96\xE7\x95\x8C";
+
+    xie_editor ed;
+    xie_ed_init(&ed, dw, fmt);
+    xie_ed_set_text(&ed, "hello world", 11);
+    xie_ed_viewport(&ed, 800.0f, 600.0f);
+
+    /* Forward selection: "world", caret at its end. */
+    ed.anchor = 6;
+    ed.caret = 11;
+    if (xie_ed_sel_rects_for_view(&ed) <= 0) rc = 1;
+
+    xie_ed_ime_start(&ed);
+    xie_ed_ime_compose(&ed, pinyin, 6);
+    if (!xie_ed_composing(&ed)) rc = 2;
+    if (!ed_is(&ed, "hello world")) rc = 3;          /* composition is not in the buffer */
+    if (xie_ed_sel_rects_for_view(&ed) <= 0) rc = 4; /* still visible while composing */
+
+    xie_ed_ime_result(&ed, han, 2);
+    if (xie_ed_composing(&ed)) rc = 5;
+    if (!ed_is(&ed, expected)) rc = 6;               /* commit replaced the selection */
+    if (xie_ed_sel_rects_for_view(&ed) != 0) rc = 7; /* and the selection is gone */
+
+    /* Backward selection: the composition sits at the start of the selection. */
+    xie_ed_set_text(&ed, "hello world", 11);
+    ed.anchor = 11;
+    ed.caret = 6;
+    xie_ed_ime_start(&ed);
+    xie_ed_ime_compose(&ed, pinyin, 6);
+    if (xie_ed_sel_rects_for_view(&ed) <= 0) rc = 8;
+
+    xie_ed_ime_compose(&ed, NULL, 0); /* Esc */
+    if (xie_ed_composing(&ed)) rc = 9;
+    if (!ed_is(&ed, "hello world")) rc = 10;          /* cancel leaves the text */
+    if (xie_ed_sel_rects_for_view(&ed) <= 0) rc = 11; /* and the selection */
+
+    xie_ed_free(&ed);
+    if (rc) printf("ime-selection smoke: check %d failed\n", rc);
+    return rc;
+}
+
+/* Editor-level manual-checklist items that do not need a window: click maps to
+ * a text position, the movement keys move the caret, Shift extends the
+ * selection, a typed character replaces a selection, Backspace/Delete remove
+ * one, and Ctrl+A selects everything. Run by --smoke, so the human list only
+ * keeps the window-class items. */
+static int xie_smoke_editor(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    int rc = 0;
+    xie_editor ed;
+    xie_ed_init(&ed, dw, fmt);
+    xie_ed_viewport(&ed, 800.0f, 600.0f);
+
+    /* Click: the start of the line, then past the end of the text. */
+    xie_ed_set_text(&ed, "hello", 5);
+    xie_ed_click(&ed, 0.0f, 0.0f, 0.0f, 0.0f, 0);
+    if (ed.caret != 0) rc = 1;
+
+    ed.caret = ed.anchor = 5;
+    float cx = 0.0f, cy = 0.0f, ch = 0.0f;
+    xie_ed_caret_metrics(&ed, &cx, &cy, &ch);
+    xie_ed_click(&ed, cx + 10.0f, cy, 0.0f, 0.0f, 0);
+    if (ed.caret != 5) rc = 2;
+
+    /* Arrows, Shift+Arrow, Home/End. */
+    ed.caret = ed.anchor = 0;
+    xie_ed_key(&ed, VK_RIGHT, 0, 0);
+    if (ed.caret != 1) rc = 3;
+    xie_ed_key(&ed, VK_RIGHT, 0, 1);
+    if (ed.caret != 2 || ed.anchor != 1) rc = 4;
+    if (xie_ed_sel_rects_for_view(&ed) <= 0) rc = 5;
+    xie_ed_key(&ed, VK_END, 0, 0);
+    if (ed.caret != 5) rc = 6;
+    xie_ed_key(&ed, VK_HOME, 0, 0);
+    if (ed.caret != 0) rc = 7;
+
+    /* Up/down keep the column; same-width lines so the column is exact. */
+    xie_ed_set_text(&ed, "abc\nabc", 7);
+    ed.caret = ed.anchor = 2;
+    xie_ed_key(&ed, VK_DOWN, 0, 0);
+    if (ed.caret != 6) rc = 8;
+    xie_ed_key(&ed, VK_UP, 0, 0);
+    if (ed.caret != 2) rc = 9;
+
+    /* Typing over a selection replaces it; Backspace deletes the selection. */
+    xie_ed_set_text(&ed, "hello", 5);
+    ed.anchor = 0;
+    ed.caret = 5;
+    xie_ed_char(&ed, L'X');
+    if (!ed_is(&ed, "X")) rc = 10;
+
+    xie_ed_set_text(&ed, "hello", 5);
+    ed.anchor = 1;
+    ed.caret = 4;
+    xie_ed_key(&ed, VK_BACK, 0, 0);
+    if (!ed_is(&ed, "ho")) rc = 11;
+
+    /* Backspace at the caret and Delete forward. */
+    xie_ed_set_text(&ed, "hello", 5);
+    ed.caret = ed.anchor = 5;
+    xie_ed_key(&ed, VK_BACK, 0, 0);
+    if (!ed_is(&ed, "hell")) rc = 12;
+    ed.caret = ed.anchor = 0;
+    xie_ed_key(&ed, VK_DELETE, 0, 0);
+    if (!ed_is(&ed, "ell")) rc = 13;
+
+    /* Ctrl+A selects the whole document. */
+    xie_ed_set_text(&ed, "hello", 5);
+    xie_ed_key(&ed, 'A', 1, 0);
+    if (ed.anchor != 0 || ed.caret != 5) rc = 14;
+
+    xie_ed_free(&ed);
+    if (rc) printf("editor smoke: check %d failed\n", rc);
+    return rc;
+}
+
 int xie_smoke(void)
 {
     if (xie_ed_selftest() != 0) return 3;
@@ -1399,6 +1524,12 @@ int xie_smoke(void)
 
         /* The Ctrl+S bookkeeping itself: write, save point, title marker. */
         if (rc == 0 && xie_smoke_save_point(g.dw_factory, g.fmt_body) != 0) rc = 13;
+
+        /* Selection stays visible while the IME composes (ticket #2 follow-up). */
+        if (rc == 0 && xie_smoke_ime_selection(g.dw_factory, g.fmt_body) != 0) rc = 14;
+
+        /* Click, movement keys and selection editing, without a window. */
+        if (rc == 0 && xie_smoke_editor(g.dw_factory, g.fmt_body) != 0) rc = 15;
 
         xie_ed_free(&ed);
         app_release_all();
