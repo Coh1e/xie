@@ -18,6 +18,20 @@ static void enable_per_monitor_v2(void)
     set_ctx((HANDLE)(LONG_PTR)-4); /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 */
 }
 
+/* Read the next command-line token as UTF-8. The shot options carry text as
+ * UTF-8 so a non-ASCII --text/--type/--compose survives. */
+static void take_value(PWSTR *pp, char *dst, size_t cap)
+{
+    PWSTR p = *pp;
+    while (*p == L' ' || *p == L'\t') p++;
+    PWSTR start = p;
+    while (*p && *p != L' ' && *p != L'\t') p++;
+
+    int n = WideCharToMultiByte(CP_UTF8, 0, start, (int)(p - start), dst, (int)cap - 1, NULL, NULL);
+    dst[n > 0 ? n : 0] = 0;
+    *pp = p;
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 {
     (void)prev;
@@ -48,27 +62,35 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             lstrcpyA(path, "shot.png");
         }
 
-        /* Optional state: --type <utf8> --select <a>,<b> --scroll <dips> */
-        static char typed[256];
+        /* Optional state: --text <utf8> --type <utf8> --compose <utf8>
+         *                 --select <a>,<b> --scroll <dips> */
+        static char text[2048];
+        static char typed[512];
+        static char compose[256];
         static xie_shot_ops ops;
         ops.sel_a = -1;
         ops.sel_b = -1;
         ops.scroll = -1.0f;
+        ops.text = NULL;
         ops.type = NULL;
+        ops.compose = NULL;
 
         while (*p) {
             while (*p == L' ' || *p == L'\t') p++;
             if (!*p) break;
 
-            if (wcsncmp(p, L"--type", 6) == 0) {
+            if (wcsncmp(p, L"--text", 6) == 0) {
                 p += 6;
-                while (*p == L' ' || *p == L'\t') p++;
-                UINT32 t = 0;
-                while (*p && *p != L' ' && *p != L'\t' && t + 1 < sizeof(typed)) {
-                    typed[t++] = (char)*p++;
-                }
-                typed[t] = 0;
+                take_value(&p, text, sizeof(text));
+                ops.text = text;
+            } else if (wcsncmp(p, L"--type", 6) == 0) {
+                p += 6;
+                take_value(&p, typed, sizeof(typed));
                 ops.type = typed;
+            } else if (wcsncmp(p, L"--compose", 9) == 0) {
+                p += 9;
+                take_value(&p, compose, sizeof(compose));
+                ops.compose = compose;
             } else if (wcsncmp(p, L"--select", 8) == 0) {
                 long a = -1, b = -1;
                 if (swscanf(p + 8, L" %ld,%ld", &a, &b) == 2) {

@@ -15,10 +15,12 @@ int xie_bench(void);
 /* Headless render of one frame to a PNG, so an agent can inspect what the UI
  * actually draws without a desktop. `ops` may be NULL for the default state. */
 typedef struct {
-    const char *type; /* UTF-8 text to type at the caret */
-    long sel_a;       /* selection anchor in bytes, -1 = leave default */
-    long sel_b;       /* selection caret in bytes, -1 = leave default */
-    float scroll;     /* scroll offset in DIPs, < 0 = leave default */
+    const char *text;    /* UTF-8 document text to use instead of the sample, NULL = sample */
+    const char *type;    /* UTF-8 text to type at the caret */
+    const char *compose; /* UTF-8 composition to leave active at the caret, NULL = none */
+    long sel_a;          /* selection anchor in bytes, -1 = leave default */
+    long sel_b;          /* selection caret in bytes, -1 = leave default */
+    float scroll;        /* scroll offset in DIPs, < 0 = leave default */
 } xie_shot_ops;
 
 int xie_shot(const char *path, const xie_shot_ops *ops);

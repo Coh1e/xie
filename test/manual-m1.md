@@ -11,6 +11,7 @@
 | 选中后输入/Backspace/Delete 替换或删除选区 | `--smoke`：`xie_smoke_editor` |
 | IME 组合、上屏替换选区、Esc 取消、组合中选区保持可见 | `--smoke`：`xie_smoke_ime_selection` |
 | 撤销/重做、保存点、光标边界 | `--smoke`：`xie_smoke_undo` / `xie_smoke_save_point` |
+| 组合串内联、下划线、组合中的选区几何 | `--shot --compose` 出 PNG，agent 看（见 IME 一节） |
 | 打开/保存编解码、行尾风格、冲突判定 | `test_core` 与 `--smoke` 的真盘往返 |
 
 本机提示：`build\xie.exe` 是沙箱构建，带 Low 完整性标签；人工跑前把它复制到工作区外
@@ -53,6 +54,10 @@
 - [ ] 连续输入多个词，位置始终正确，不回退、不丢字
 - [ ] 输入过程中按 `Esc` 取消组合：不留下残留字符
 - [ ] 连续输入 5–10 分钟（可以粘贴一段长文反复删改），不崩、不卡
+
+组合串内联/下划线/选区几何不用人眼：
+`build\xie.exe --shot build\compose.png --text hello_world --select 6,11 --compose nihao`，
+agent 直接看这张 PNG。
 
 ## 剪贴板与滚动
 

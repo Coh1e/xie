@@ -1619,7 +1619,11 @@ int xie_shot(const char *path, const xie_shot_ops *ops)
 
             xie_editor ed;
             xie_ed_init(&ed, g.dw_factory, g.fmt_body);
-            xie_ed_set_text(&ed, kSample, sizeof(kSample) - 1);
+            if (ops && ops->text) {
+                xie_ed_set_text(&ed, ops->text, strlen(ops->text));
+            } else {
+                xie_ed_set_text(&ed, kSample, sizeof(kSample) - 1);
+            }
             xie_ed_viewport(&ed, (float)W - XIE_TEXT_X * 2.0f, (float)H - XIE_TEXT_Y * 2.0f);
             ed.anchor = 0; /* show a selection in the shot */
             ed.caret = 40;
@@ -1637,6 +1641,14 @@ int xie_shot(const char *path, const xie_shot_ops *ops)
                     int n = MultiByteToWideChar(CP_UTF8, 0, ops->type, -1, wide, 256);
                     if (n > 1) {
                         for (int k = 0; k < n - 1; k++) xie_ed_char(&ed, wide[k]);
+                    }
+                }
+                if (ops->compose && ops->compose[0]) {
+                    WCHAR wide[256];
+                    int n = MultiByteToWideChar(CP_UTF8, 0, ops->compose, -1, wide, 256);
+                    if (n > 1) {
+                        xie_ed_ime_start(&ed);
+                        xie_ed_ime_compose(&ed, wide, (UINT32)(n - 1));
                     }
                 }
             }
