@@ -30,7 +30,7 @@ static int is_binary_ext(const wchar_t *path)
 static int skip_dir(const wchar_t *name)
 {
     if (_wcsicmp(name, L".git") == 0) return 1;
-    if (_wcsnicmp(name, L"build", 5) == 0) return 1; /* build*, build-check */
+    if (_wcsnicmp(name, L"build", 5) == 0) return 1; /* build directories */
     return 0;
 }
 

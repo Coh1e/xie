@@ -30,12 +30,15 @@ function Invoke-Xie {
 
 Push-Location $root
 try {
-    $build = 'build-check'
+    $build = 'build' # the same tree `cmake --preset default` configures, and the one humans run
 
-    # Configure every run: it is cheap, and it is what registers the tooling
-    # targets for a build directory created before they existed.
-    cmake -S . -B $build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'configure failed' }
+    # One build directory for the human and the gate. The preset is the single
+    # source of the configure flags (MinGW Makefiles, Release, binaryDir build),
+    # so `build\xie.exe` is always the binary this gate just checked. Reconfigure
+    # every run (cheap) so a build tree created before a target existed picks it
+    # up.
+    cmake --preset default | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'configure failed (cmake --preset default)' }
 
     # The checks are CMake targets. cmd keeps their diagnostics visible instead
     # of PowerShell turning stderr into a NativeCommandError.

@@ -19,6 +19,9 @@ cmake --build build
 build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
 ```
 
+**只有一个构建目录 `build`**：`tools/check.ps1` 用同一个 preset 构建它，所以 `build\xie.exe`
+永远是最新通过门禁的二进制；没有第二个 build 目录可以选错。
+
 窗口类行为只能人工验证，清单在 `test/manual-m1.md`。
 
 ## 验证入口
@@ -28,7 +31,7 @@ build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
   pre-commit 钩子是 `sh` 脚本，沙箱里 `sh` 起不来（`Win32 error 5`），git 会直接拒绝提交；
   用这个脚本走同一条检查，别用 `git -c core.hooksPath=` 绕（那才是真的跳过检查）
 - 变异验证（临时改坏源码再复原）后先强制重编：删对应 `.obj`，或
-  `cmake --build build-check --clean-first`。同一秒内复原的文件 mtime 可能不新于旧目标文件，
+  `cmake --build build --clean-first`。同一秒内复原的文件 mtime 可能不新于旧目标文件，
   make 会静默复用改坏的 obj，把"修复无效"演成假象。
 - 格式：`cmake --build build --target format` 按 `.clang-format` 重排所有 `.c/.h`；
   `check.ps1` 用 `--target format-check` 拒绝未格式化的文件（找不到 clang-format 时目标打印 skip）。

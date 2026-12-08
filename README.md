@@ -15,6 +15,8 @@ cmake --preset default
 cmake --build build
 ```
 
+只有一个构建目录 `build`（`tools/check.ps1` 也用同一个 preset 构建它），跑 `build\xie.exe`。
+
 PATH 是旧的（比如从更新前的终端启动的进程）就先刷新：
 
 ```powershell
