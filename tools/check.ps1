@@ -36,6 +36,10 @@ try {
 
     $exe = Join-Path $root (Join-Path $build 'xie.exe')
 
+    # Core checks: no window, no DWrite — block table invariants and budget.
+    & (Join-Path $root (Join-Path $build 'test_core.exe'))
+    if ($LASTEXITCODE -ne 0) { throw "test_core failed: exit $LASTEXITCODE" }
+
     $code = Invoke-Xie -Exe $exe -Arguments '--smoke'
     if ($code -ne 0) { throw "smoke failed: exit $code" }
 

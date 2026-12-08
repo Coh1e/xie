@@ -683,6 +683,34 @@ int xie_smoke(void)
         ed.anchor = 0;
         ed.caret = ed.buf.len;
         if (xie_ed_sel_rects_for_view(&ed) < 50) rc = 8;
+
+        /* Block table stays contiguous and covers the text. */
+        const char *doc = "# t\n\npara\n\n- a\n- b\n";
+        size_t doc_len = sizeof(doc) - 1;
+        xie_ed_set_text(&ed, doc, doc_len);
+        size_t nblocks = xie_ed_block_count(&ed);
+        if (nblocks < 3) rc = 9;
+        size_t covered = 0;
+        for (size_t i = 0; i < nblocks; i++) {
+            int kind = -1;
+            size_t s = 0, en = 0;
+            xie_ed_block_span(&ed, i, &kind, &s, &en);
+            if (s != covered || en <= s) { rc = 9; break; }
+            covered = en;
+        }
+        if (covered != doc_len) rc = 9;
+
+        /* An edit re-lays out only the line it touched. */
+        const char *three_para = "one\n\ntwo\n\nthree\n";
+        size_t three_len = sizeof(three_para) - 1;
+        xie_ed_set_text(&ed, three_para, three_len);
+        xie_ed_viewport(&ed, 800.0f, 600.0f);
+        (void)xie_ed_block_count(&ed);
+        ed.caret = 6;
+        ed.anchor = 6;
+        xie_ed_reset_lines_rebuilt(&ed);
+        xie_ed_char(&ed, L'x');
+        if (xie_ed_lines_rebuilt(&ed) > 2) rc = 10;
         xie_ed_free(&ed);
         app_release_all();
     }

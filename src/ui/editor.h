@@ -10,6 +10,7 @@
 #define XIE_UI_EDITOR_H
 
 #include "compat.h"
+#include "../core/blocks.h"
 #include "../core/buffer.h"
 
 #include <stdint.h>
@@ -36,6 +37,10 @@ typedef struct {
     size_t nlines;
     size_t lines_cap;
     float line_h;
+
+    xie_blocks blocks;   /* block table, rebuilt lazily after edits */
+    int blocks_dirty;
+    size_t lines_rebuilt; /* how many line layouts have been built */
 
     uint32_t text_rev; /* bumps on every edit; layouts key off per-line hash */
     float layout_width;
@@ -96,6 +101,15 @@ int xie_ed_last_sel_rects(void);
 size_t xie_ed_line_count(const xie_editor *e);
 void xie_ed_line_span(const xie_editor *e, size_t index, size_t *start, size_t *len);
 int xie_ed_sel_rects_for_view(xie_editor *e);
+
+/* Block table access (built lazily; safe to call at any time). */
+size_t xie_ed_block_count(xie_editor *e);
+void xie_ed_block_span(xie_editor *e, size_t index, int *kind, size_t *start, size_t *end);
+
+/* Number of line layouts built since the last reset; used to prove that an
+ * edit only re-lays out the block it touched. */
+size_t xie_ed_lines_rebuilt(const xie_editor *e);
+void xie_ed_reset_lines_rebuilt(xie_editor *e);
 
 /* Headless invariants check; returns 0 on success. Used by --smoke. */
 int xie_ed_selftest(void);

@@ -177,6 +177,7 @@ static void ed_reindex(xie_editor *e)
 
     for (size_t k = idx; k < e->nlines; k++) line_free(&e->lines[k]);
     e->nlines = idx;
+    e->blocks_dirty = 1;
     e->text_rev++;
 }
 
@@ -213,8 +214,11 @@ static IDWriteTextLayout *line_layout(xie_editor *e, size_t i)
     const WCHAR *w = line_text(e, i, &n);
     if (!w || !e->dw || !e->fmt) return NULL;
 
-    IDWriteFactory_CreateTextLayout(e->dw, w, n, e->fmt, 100000.0f,
-                                    e->line_h * 4.0f, &l->lay);
+    if (SUCCEEDED(IDWriteFactory_CreateTextLayout(e->dw, w, n, e->fmt, 100000.0f,
+                                                  e->line_h * 4.0f, &l->lay)) &&
+        l->lay) {
+        e->lines_rebuilt++;
+    }
     return l->lay;
 }
 
@@ -260,6 +264,7 @@ void xie_ed_init(xie_editor *e, IDWriteFactory *dw, IDWriteTextFormat *fmt)
 {
     ZeroMemory(e, sizeof(*e));
     xie_buf_init(&e->buf);
+    xie_blocks_init(&e->blocks);
     e->dw = dw;
     e->fmt = fmt;
     e->caret_on = 1;
@@ -296,6 +301,7 @@ void xie_ed_free(xie_editor *e)
     e->nlines = 0;
     e->lines_cap = 0;
     if (e->comp_lay) { IDWriteTextLayout_Release(e->comp_lay); e->comp_lay = NULL; }
+    xie_blocks_free(&e->blocks);
     xie_buf_free(&e->buf);
 }
 
@@ -757,6 +763,39 @@ int xie_ed_last_sel_rects(void)
 size_t xie_ed_line_count(const xie_editor *e)
 {
     return e->nlines;
+}
+
+size_t xie_ed_block_count(xie_editor *e)
+{
+    if (e->blocks_dirty) {
+        xie_blocks_build(&e->blocks, e->buf.data, e->buf.len);
+        e->blocks_dirty = 0;
+    }
+    return e->blocks.count;
+}
+
+void xie_ed_block_span(xie_editor *e, size_t index, int *kind, size_t *start, size_t *end)
+{
+    (void)xie_ed_block_count(e);
+    if (index < e->blocks.count) {
+        if (kind) *kind = (int)e->blocks.items[index].kind;
+        if (start) *start = e->blocks.items[index].start;
+        if (end) *end = e->blocks.items[index].end;
+    } else {
+        if (kind) *kind = -1;
+        if (start) *start = 0;
+        if (end) *end = 0;
+    }
+}
+
+size_t xie_ed_lines_rebuilt(const xie_editor *e)
+{
+    return e->lines_rebuilt;
+}
+
+void xie_ed_reset_lines_rebuilt(xie_editor *e)
+{
+    e->lines_rebuilt = 0;
 }
 
 void xie_ed_line_span(const xie_editor *e, size_t index, size_t *start, size_t *len)

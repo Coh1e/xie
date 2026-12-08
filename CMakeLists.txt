@@ -10,6 +10,7 @@ endif()
 
 add_executable(xie WIN32
   src/app/main.c
+  src/core/blocks.c
   src/core/buffer.c
   src/ui/editor.c
   src/ui/window.c
@@ -21,3 +22,11 @@ target_compile_definitions(xie PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMI
 target_compile_options(xie PRIVATE -Wall -Wextra)
 target_link_libraries(xie PRIVATE d2d1 dwrite imm32 ole32 uuid user32 gdi32 shell32 windowscodecs)
 target_link_options(xie PRIVATE -municode)
+
+add_executable(test_core
+  test/test_core.c
+  src/core/blocks.c
+  src/core/buffer.c
+)
+target_include_directories(test_core PRIVATE src)
+target_compile_options(test_core PRIVATE -Wall -Wextra)
