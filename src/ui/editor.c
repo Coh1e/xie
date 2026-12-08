@@ -813,16 +813,29 @@ void xie_ed_reset_lines_rebuilt(xie_editor *e)
     e->lines_rebuilt = 0;
 }
 
+/* Line range the viewport covers, inclusive and clamped. Paint and the bench
+ * seam both walk it, so "what is on screen" has exactly one definition. */
+static void ed_visible_lines(const xie_editor *e, int *first, int *last)
+{
+    int f = (int)(e->scroll / e->line_h);
+    if (f < 0) f = 0;
+
+    int l = (int)((e->scroll + e->view_h) / e->line_h) + 1;
+    if (l > (int)e->nlines) l = (int)e->nlines;
+
+    *first = f;
+    *last = l;
+}
+
 size_t xie_ed_prepare_view(xie_editor *e)
 {
     size_t before = e->lines_rebuilt;
 
+    /* The same walk paint does, so the bench cannot drift from the renderer. */
     size_t nblocks = xie_ed_block_count(e);
-    int first = (int)(e->scroll / e->line_h);
-    if (first < 0) first = 0;
-    int last = (int)((e->scroll + e->view_h) / e->line_h) + 1;
+    int first, last;
+    ed_visible_lines(e, &first, &last);
 
-    /* Same walk paint does: only blocks intersecting the viewport. */
     size_t bi = 0;
     while (bi < nblocks && (int)e->blocks.items[bi].last_line < first) bi++;
     for (; bi < nblocks; bi++) {
@@ -959,10 +972,8 @@ void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
     sel_range(e, &a, &b);
     int has_sel = (b > a) && !e->composing;
 
-    int first = (int)(e->scroll / e->line_h);
-    if (first < 0) first = 0;
-    int last = (int)((e->scroll + e->view_h) / e->line_h) + 1;
-    if (last > (int)e->nlines) last = (int)e->nlines;
+    int first, last;
+    ed_visible_lines(e, &first, &last);
 
     /* Walk blocks, not lines: only blocks intersecting the viewport are laid
      * out and drawn. This is the "块 + 行" render path (T3). */

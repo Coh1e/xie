@@ -48,6 +48,11 @@ function Remove-Body {
 # A public function that nothing in src calls is a function that was built but
 # never wired up — exactly the miss that made ticket #3 look done. Declarations
 # may opt out with a "test seam" comment.
+#
+# The regex below is deliberately loose (any xie_* token followed by "("), which
+# means a PROSE comment such as "returns XIE_SAVE_OVERWROTE (the caller writes)"
+# registers as a declaration too. That is a known false positive: reword the
+# comment so the name is not immediately followed by a parenthesis.
 function Test-DeadApi {
     param([string]$Root)
 
@@ -129,18 +134,23 @@ try {
             throw ("perf budget: {0:N1} us/keystroke at 100k chars, budget 2000" -f $us)
         }
 
-        # Open budget (SPEC 3): 1 MB to first frame, <= 100 ms.
+        # Open budget (SPEC 3): 1 MB to first frame, <= 100 ms. A missing row
+        # is a failure, not a skip: a bench that stopped emitting it must not
+        # turn a real criterion into a silent pass.
         $open = @(Get-Content bench.txt | Where-Object { $_ -match '^\s*1 MB\s' })
-        if ($open.Count -gt 0) {
-            $openCols = @(($open[-1] -split '\s+') | Where-Object { $_ })
-            $openMs = [double]$openCols[2]
-            if ($openMs -gt 100) {
-                throw ("perf budget: 1 MB open {0:N2} ms to first frame, budget 100" -f $openMs)
-            }
-            'check OK  (smoke + bench: {0:N1} us/keystroke @100k, {1:N2} ms open @1MB)' -f $us, $openMs
-        } else {
-            'check OK  (smoke + bench: {0:N1} us/keystroke @100k)' -f $us
+        if ($open.Count -lt 1) { throw 'bench.txt has no 1 MB open row' }
+        if ($open.Count -gt 1) {
+            # bench.txt is truncated by the keystroke bench and appended to by
+            # the open bench, so exactly one row is expected. More means a
+            # stale file survived a failed truncate.
+            throw ("bench.txt has {0} 1 MB open rows, expected 1" -f $open.Count)
         }
+        $openCols = @(($open[-1] -split '\s+') | Where-Object { $_ })
+        $openMs = [double]$openCols[2]
+        if ($openMs -gt 100) {
+            throw ("perf budget: 1 MB open {0:N2} ms to first frame, budget 100" -f $openMs)
+        }
+        'check OK  (smoke + bench: {0:N1} us/keystroke @100k, {1:N2} ms open @1MB)' -f $us, $openMs
     } else {
         'check OK  (smoke)'
     }

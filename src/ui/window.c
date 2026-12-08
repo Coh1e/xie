@@ -227,12 +227,6 @@ static void app_paint(HWND hwnd)
 
 /* ---------------------------------------------------------------- file commands */
 
-/* The editor's whole text, and how many bytes it is. */
-static const char *app_text(size_t *len)
-{
-    return xie_ed_text(&g.ed, len);
-}
-
 /* Point the window title at the document's current state. Cheap enough to call
  * after every edit; SetWindowText only costs a repaint when it differs. */
 static void app_refresh_title(void)
@@ -284,6 +278,36 @@ static void app_error(LPCWSTR what, DWORD err)
     MessageBoxW(g.hwnd, msg, L"xie", MB_ICONERROR);
 }
 
+/* Read a file and decode it into something the editor can hold, together with
+ * the disk state observed at read time. Used by open, reload and the bench so
+ * the three cannot disagree about what "the bytes on disk" means.
+ * Returns 0 on success; the caller frees *img. `what` is the message shown on
+ * failure (the Win32 error is appended). */
+static int app_read_image(const WCHAR *path, xie_file_image *img,
+                          xie_disk_state *state, LPCWSTR what)
+{
+    char *bytes = NULL;
+    size_t n = 0;
+    DWORD err = 0;
+    if (xie_sys_read(path, &bytes, &n, &err) != 0) {
+        app_error(what, err);
+        return -1;
+    }
+
+    xie_file_image_init(img);
+    if (xie_file_decode(bytes, n, img) != 0) {
+        free(bytes);
+        app_error(L"\u5185\u5B58\u4E0D\u8DB3", ERROR_NOT_ENOUGH_MEMORY);
+        return -1;
+    }
+
+    state->exists = 1;
+    state->len = n;
+    state->fingerprint = xie_doc_fingerprint(bytes, n);
+    free(bytes);
+    return 0;
+}
+
 /* Read a file into the editor. Returns 0 on success; on failure the current
  * document is untouched and the user has seen a message. */
 static int app_open_path(const WCHAR *path)
@@ -292,27 +316,11 @@ static int app_open_path(const WCHAR *path)
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&t0);
 
-    char *bytes = NULL;
-    size_t n = 0;
-    DWORD err = 0;
-    if (xie_sys_read(path, &bytes, &n, &err) != 0) {
-        app_error(L"\u6253\u5F00\u6587\u4EF6\u5931\u8D25", err); /* 鎵撳紑鏂囦欢澶辫触 */
-        return -1;
-    }
-
     xie_file_image img;
-    xie_file_image_init(&img);
-    if (xie_file_decode(bytes, n, &img) != 0) {
-        free(bytes);
-        app_error(L"\u5185\u5B58\u4E0D\u8DB3", ERROR_NOT_ENOUGH_MEMORY);
+    xie_disk_state state;
+    if (app_read_image(path, &img, &state, L"\u6253\u5F00\u6587\u4EF6\u5931\u8D25") != 0) {
         return -1;
     }
-
-    xie_disk_state state;
-    state.exists = 1;
-    state.len = n;
-    state.fingerprint = xie_doc_fingerprint(bytes, n);
-    free(bytes);
 
     app_load_image(path, &img, &state);
     xie_file_image_free(&img);
@@ -346,43 +354,28 @@ static xie_conflict_choice app_ask_conflict(void)
     msg[511] = 0;
 
     int r = MessageBoxW(g.hwnd, msg,
-                        L"\u51B2\u7A81", /* 鍐茬獊 */
+                        L"\u51B2\u7A81", /* conflict */
                         MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3);
     if (r == IDYES) return XIE_CONFLICT_OVERWRITE;
     if (r == IDNO) return XIE_CONFLICT_RELOAD;
     return XIE_CONFLICT_CANCEL;
 }
 
-/* Reload from disk after the user chose "reload". */
-static void app_reload_from_disk(void)
+/* Reload from disk after the user chose "reload". Returns 0 on success. */
+static int app_reload_from_disk(void)
 {
-    char *bytes = NULL;
-    size_t n = 0;
-    DWORD err = 0;
-    if (xie_sys_read(g.doc.path, &bytes, &n, &err) != 0) {
-        app_error(L"\u91CD\u8F7D\u5931\u8D25", err); /* 閲嶈浇澶辫触 */
-        return;
-    }
-
     xie_file_image img;
-    xie_file_image_init(&img);
-    if (xie_file_decode(bytes, n, &img) != 0) {
-        free(bytes);
-        app_error(L"\u5185\u5B58\u4E0D\u8DB3", ERROR_NOT_ENOUGH_MEMORY);
-        return;
-    }
-
     xie_disk_state state;
-    state.exists = 1;
-    state.len = n;
-    state.fingerprint = xie_doc_fingerprint(bytes, n);
-    free(bytes);
+    if (app_read_image(g.doc.path, &img, &state, L"\u91CD\u8F7D\u5931\u8D25") != 0) {
+        return -1;
+    }
 
     xie_ed_set_text(&g.ed, img.text ? img.text : "", img.len);
     g.ed_rev_seen = xie_ed_text_rev(&g.ed);
     xie_doc_reloaded(&g.doc, img.text ? img.text : "", img.len, img.eol, state, NULL);
     xie_file_image_free(&img);
     app_refresh_title();
+    return 0;
 }
 
 /* Write the editor's bytes in the document's EOL style, atomically. Returns 0
@@ -390,7 +383,7 @@ static void app_reload_from_disk(void)
 static int app_write_path(const WCHAR *path)
 {
     size_t n = 0;
-    const char *text = app_text(&n);
+    const char *text = xie_ed_text(&g.ed, &n);
 
     xie_buffer out;
     xie_buf_init(&out);
@@ -411,7 +404,7 @@ static int app_write_path(const WCHAR *path)
         xie_doc_saved(&g.doc, state, 0);
         app_refresh_title();
     } else {
-        app_error(L"\u4FDD\u5B58\u5931\u8D25", err); /* 淇濆瓨澶辫触 */
+        app_error(L"\u4FDD\u5B58\u5931\u8D25", err); /* save failed */
     }
 
     xie_buf_free(&out);
@@ -434,8 +427,7 @@ static int app_cmd_save(void)
     if (xie_doc_save_decision(&g.doc, now, XIE_CONFLICT_CANCEL) == XIE_SAVE_CONFLICT) {
         switch (app_ask_conflict()) {
         case XIE_CONFLICT_RELOAD:
-            app_reload_from_disk();
-            return 0;
+            return app_reload_from_disk();
         case XIE_CONFLICT_OVERWRITE:
             break; /* fall through to the write */
         case XIE_CONFLICT_CANCEL:
@@ -463,7 +455,7 @@ static int app_cmd_save_as(void)
      * document's file. The disk state recorded is "missing" so the write below
      * is a plain create, never a conflict against a file we have not seen. */
     size_t n = 0;
-    const char *text = app_text(&n);
+    const char *text = xie_ed_text(&g.ed, &n);
     xie_doc_opened(&g.doc, xie_sys_base_name(path), path, text, n, g.doc.eol,
                    (xie_disk_state){ 0, 0, 0 });
     return app_write_path(g.doc.path);
@@ -1321,7 +1313,8 @@ static double open_now_ms(void)
  * the window's business, so this measures everything before the first paint:
  * read the bytes, decode (BOM + EOL), install the text, and lay out the lines
  * the first frame draws (one screenful), which is what the renderer asks for
- * before it can put anything on screen. Appends to bench.txt. */
+ * before it can put anything on screen. Appends to bench.txt, which the
+ * keystroke bench has just truncated. */
 static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt)
 {
     FILE *f = fopen("bench.txt", "a");
@@ -1360,7 +1353,9 @@ static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     }
     free(big);
 
-    /* Three runs, report the best: the first one pays for cold file cache. */
+    /* Three runs, report the best: the first one pays for cold file cache.
+     * Read and decode are timed separately here (unlike app_read_image, which
+     * fuses them) because this table reports the split. */
     double best = 1e9, t_read = 0, t_decode = 0, t_install = 0, t_frame = 0;
     size_t nlines = 0;
     for (int run = 0; run < 3; run++) {
@@ -1388,9 +1383,9 @@ static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt)
         double t3 = open_now_ms();
 
         /* What the first frame needs before it can draw: the block table, and a
-         * text layout for each line on screen. Paint walks blocks and asks for
-         * line layouts only for the ones that intersect the viewport. */
-        xie_ed_block_count(&ed);
+         * text layout for each line on screen. xie_ed_prepare_view builds the
+         * block table itself on a stale table, so counting it first here would
+         * charge the build to this stage twice. */
         (void)xie_ed_prepare_view(&ed);
         double t4 = open_now_ms();
 

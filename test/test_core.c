@@ -339,7 +339,7 @@ static void test_file_round_trip(void)
 
         xie_file_image img;
         xie_file_image_init(&img);
-        xie_file_decode(src, n, &img);
+        CHECK(xie_file_decode(src, n, &img) == 0, "round trip decode");
         CHECK(xie_file_encode(&out, img.text, img.len, img.eol) == 0, "round trip encode");
         CHECK(out.len == n && memcmp(out.data, src, n) == 0,
               bom ? "round trip drops bom" : "round trip is byte identical");
@@ -482,7 +482,15 @@ static void test_open_budget(void)
     CHECK(img.eol == XIE_EOL_CRLF, "1 MB file kept its crlf style");
     CHECK(img.len + crlf == n, "on open every \\r\\n loses exactly its \\r");
     CHECK(b.len + crlf == n, "normalize drops exactly the \\r of each \\r\\n");
-    CHECK(ms < 30.0, "1 MB decode + normalize under 30 ms (first frame budget is 100)");
+
+    /* Budget: the structural checks above prove correctness; this bounds cost.
+     * It is deliberately loose (30 ms against a measured ~1 ms) so a busy CI
+     * box does not flake, and it is NOT the SPEC number: "1 MB to first frame
+     * <= 100 ms" spans disk read, editor load and the first paint, which only
+     * --bench can time. This reds only if decode+normalize starts doing
+     * something quadratic (e.g. inserting byte by byte), which is exactly the
+     * regression it exists to catch. */
+    CHECK(ms < 30.0, "1 MB decode + normalize under 30 ms");
 
     xie_buf_free(&b);
     xie_file_image_free(&img);

@@ -99,12 +99,10 @@ xie_save_result xie_doc_save_decision(const xie_document *d, xie_disk_state disk
                disk.fingerprint == d->disk_fp && disk.len == d->disk_len;
     if (same) return XIE_SAVE_WRITTEN;
 
-    switch (choice) {
-    case XIE_CONFLICT_OVERWRITE: return XIE_SAVE_OVERWROTE;
-    case XIE_CONFLICT_RELOAD:    return XIE_SAVE_CONFLICT; /* caller reloads */
-    case XIE_CONFLICT_CANCEL:
-    default:                     return XIE_SAVE_CONFLICT;
-    }
+    /* Conflict handling is the caller's business (it owns the message box), so
+     * an answered overwrite is the only choice that changes the answer here.
+     * CANCEL and RELOAD both mean "do not write". */
+    return choice == XIE_CONFLICT_OVERWRITE ? XIE_SAVE_OVERWROTE : XIE_SAVE_CONFLICT;
 }
 
 void xie_doc_saved(xie_document *d, xie_disk_state state, int bom)

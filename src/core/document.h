@@ -74,9 +74,11 @@ int xie_doc_dirty(const xie_document *d);
 const char *xie_doc_text(const xie_document *d, size_t *len);
 
 /* Decide what a save should do, given what the disk looks like right now.
- * Returns XIE_SAVE_WRITTEN when the disk still holds what we recorded,
- * XIE_SAVE_CONFLICT when it does not and the user has not chosen to overwrite,
- * and XIE_SAVE_OVERWRITE when it does not but the user chose to overwrite. */
+ * Returns XIE_SAVE_WRITTEN when the disk still holds what we recorded.
+ * Otherwise it is a conflict; passing XIE_CONFLICT_OVERWRITE turns that into
+ * XIE_SAVE_OVERWROTE and the caller does the write. Passing CANCEL or RELOAD
+ * leaves it a conflict and the caller writes nothing. The message box belongs
+ * to the caller. */
 xie_save_result xie_doc_save_decision(const xie_document *d, xie_disk_state disk,
                                       xie_conflict_choice choice);
 
