@@ -27,14 +27,15 @@ typedef struct {
     size_t end;
 } line_view;
 
-static int push_block(xie_blocks *b, xie_block_kind kind, size_t start, size_t end,
-                      size_t first_line, size_t last_line)
+static int push_block(xie_blocks *b, xie_block_kind kind, unsigned char level, size_t start,
+                      size_t end, size_t first_line, size_t last_line)
 {
     if (end <= start) return 0;
     if (xie_grow((void **)&b->items, &b->cap, b->count + 1, sizeof(xie_block)) != 0) {
         return -1;
     }
     b->items[b->count].kind = kind;
+    b->items[b->count].level = level;
     b->items[b->count].start = start;
     b->items[b->count].end = end;
     b->items[b->count].first_line = first_line;
@@ -117,7 +118,8 @@ static int is_fence_close(const line_view *l, char marker)
     return i == l->end;
 }
 
-static int is_heading(const line_view *l)
+/* Number of '#' in an ATX heading (1..6), or 0 when the line is not one. */
+static int heading_level(const line_view *l)
 {
     if (indent_of(l) > 3) return 0;
     size_t i = content_start(l);
@@ -128,8 +130,9 @@ static int is_heading(const line_view *l)
         n++;
     }
     if (n == 0 || n > 6) return 0;
-    if (i >= l->end) return 1;
-    return l->s[i] == ' ' || l->s[i] == '\t' || l->s[i] == '\r';
+    if (i >= l->end) return (int)n;
+    if (l->s[i] == ' ' || l->s[i] == '\t' || l->s[i] == '\r') return (int)n;
+    return 0;
 }
 
 static int is_hr(const line_view *l)
@@ -217,9 +220,11 @@ typedef struct {
     int table; /* inside a GFM table: rows continue until a blank/non-pipe line */
 } scan_state;
 
-static xie_block_kind classify(const char *t, size_t len, const line_view *l, scan_state *st)
+static xie_block_kind classify(const char *t, size_t len, const line_view *l, scan_state *st,
+                               unsigned char *level)
 {
     char marker = 0;
+    *level = 0;
 
     if (st->fence) {
         if (is_fence_close(l, (char)st->fence)) st->fence = 0;
@@ -236,7 +241,11 @@ static xie_block_kind classify(const char *t, size_t len, const line_view *l, sc
         st->table = 0;
     }
 
-    if (is_heading(l)) return XIE_BLOCK_HEADING;
+    int heading = heading_level(l);
+    if (heading) {
+        *level = (unsigned char)heading;
+        return XIE_BLOCK_HEADING;
+    }
     if (is_hr(l)) return XIE_BLOCK_HR;
     if (is_quote(l)) return XIE_BLOCK_QUOTE;
     if (is_list_item(l)) return XIE_BLOCK_LIST;
@@ -282,6 +291,7 @@ int xie_blocks_build(xie_blocks *b, const char *text, size_t len)
     st.table = 0;
 
     xie_block_kind current = XIE_BLOCK_PARAGRAPH;
+    unsigned char current_level = 0;
     size_t current_start = 0;
     size_t current_first_line = 0;
     size_t line_no = 0;
@@ -294,18 +304,22 @@ int xie_blocks_build(xie_blocks *b, const char *text, size_t len)
         l.begin = pos;
         l.end = line_end_of(text, len, pos);
 
-        xie_block_kind kind = classify(text, len, &l, &st);
+        unsigned char level = 0;
+        xie_block_kind kind = classify(text, len, &l, &st, &level);
 
         if (!have_current) {
             current = kind;
+            current_level = level;
             current_start = pos;
             current_first_line = line_no;
             have_current = 1;
         } else if (!merges_with(current, kind)) {
-            if (push_block(b, current, current_start, pos, current_first_line, line_no - 1) != 0) {
+            if (push_block(b, current, current_level, current_start, pos, current_first_line,
+                           line_no - 1) != 0) {
                 return -1;
             }
             current = kind;
+            current_level = level;
             current_start = pos;
             current_first_line = line_no;
         }
@@ -314,9 +328,38 @@ int xie_blocks_build(xie_blocks *b, const char *text, size_t len)
         pos = (l.end < len) ? l.end + 1 : len;
     }
 
-    if (have_current && push_block(b, current, current_start, len, current_first_line,
-                                   line_no ? line_no - 1 : 0) != 0) {
+    if (have_current && push_block(b, current, current_level, current_start, len,
+                                   current_first_line, line_no ? line_no - 1 : 0) != 0) {
         return -1;
+    }
+    return 0;
+}
+
+size_t xie_list_marker_len(const char *text, size_t len)
+{
+    if (!text || len == 0) return 0;
+
+    /* The same shape the scanner uses to recognise a list item: at most three
+     * columns of indentation, then a bullet or an ordered marker, then a
+     * space. A tab counts as four columns (blocks.c indent_of). */
+    size_t i = 0, col = 0;
+    while (i < len && (text[i] == ' ' || text[i] == '\t')) {
+        col += text[i] == '\t' ? 4 : 1;
+        i++;
+    }
+    if (col > 3 || i >= len) return 0;
+
+    char c = text[i];
+    if (c == '-' || c == '*' || c == '+') {
+        if (i + 1 >= len || (text[i + 1] != ' ' && text[i + 1] != '\t')) return 0;
+        return i + 1;
+    }
+    if (c >= '0' && c <= '9') {
+        size_t j = i;
+        while (j < len && text[j] >= '0' && text[j] <= '9') j++;
+        if (j >= len || (text[j] != '.' && text[j] != ')')) return 0;
+        if (j + 1 >= len || (text[j + 1] != ' ' && text[j + 1] != '\t')) return 0;
+        return j + 1;
     }
     return 0;
 }

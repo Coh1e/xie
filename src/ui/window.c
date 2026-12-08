@@ -19,15 +19,23 @@
 #define XIE_TEXT_Y 32.0f
 #define XIE_TIMER_CARET 1
 
+/* The palette. File scope because --smoke's pixel probe asserts against the
+ * same values the window draws with; k_bg is the clear colour. */
+static const D2D1_COLOR_F k_bg = {0.98f, 0.98f, 0.97f, 1.0f};
+static const D2D1_COLOR_F k_text = {0.14f, 0.14f, 0.16f, 1.0f};
+static const D2D1_COLOR_F k_muted = {0.44f, 0.44f, 0.47f, 1.0f};
+static const D2D1_COLOR_F k_sel = {0.72f, 0.82f, 0.96f, 1.0f};
+static const D2D1_COLOR_F k_accent = {0.16f, 0.42f, 0.86f, 1.0f};
+static const D2D1_COLOR_F k_code_bg = {0.93f, 0.93f, 0.91f, 1.0f};
+static const D2D1_COLOR_F k_rule = {0.78f, 0.78f, 0.76f, 1.0f};
+
 typedef struct {
     HINSTANCE inst;
     HWND hwnd;
     ID2D1Factory *d2d_factory;
     IDWriteFactory *dw_factory;
     ID2D1HwndRenderTarget *rt;
-    ID2D1SolidColorBrush *brush_text;
-    ID2D1SolidColorBrush *brush_sel;
-    ID2D1SolidColorBrush *brush_accent;
+    xie_palette pal;
     IDWriteTextFormat *fmt_body;
     IDWriteTextFormat *fmt_debug;
     xie_editor ed;
@@ -50,21 +58,32 @@ static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt);
 static int g_cand_dx;
 static int g_cand_dy;
 
+/* The first frame's text. It exercises every structurally styled block kind:
+ * headings, a paragraph, a quote, a list, fenced code and a thematic break. */
 static const char kSample[] =
     "# xie\n"
     "\n"
-    "M1: \xe5\x85\x89\xe6\xa0\x87\xe3\x80\x81\xe9\x80\x89\xe5\x8c\xba"
-    "\xe3\x80\x81\xe4\xb8\xad\xe6\x96\x87\xe8\xbe\x93\xe5\x85\xa5\xe6\xb3\x95\xe3\x80\x82\n"
+    "M2\xEF\xBC\x9A\xE5\x9D\x97\xE8\xA1\xA8\xE6\x8A\x8A\xE6\x96\x87\xE6\x9C\xAC"
+    "\xE5\x88\x87\xE6\x88\x90\xE7\xBB\x93\xE6\x9E\x84\xEF\xBC\x8C\xE7\x9D\x80"
+    "\xE8\x89\xB2\xE6\x8C\x89\xE5\x9D\x97\xE6\x9D\xA5\xE3\x80\x82\n"
     "\n"
-    "\xe5\x9c\xa8\xe8\xbf\x99\xe9\x87\x8c\xe6\x89\x93\xe4\xb8\x80\xe6\xae\xb5"
-    "\xe4\xb8\xad\xe6\x96\x87\xe8\xaf\x95\xe8\xaf\x95\xef\xbc\x9a"
-    "\xe4\xbb\x8a\xe5\xa4\xa9\xe5\xa4\xa9\xe6\xb0\x94\xe4\xb8\x8d\xe9\x94\x99"
-    "\xef\xbc\x8c\xe6\x9d\xa5\xe5\x86\x99\xe7\x82\xb9\xe4\xb8\x9c\xe8\xa5\xbf\xe3\x80\x82\n"
+    "## \xE6\xA0\x87\xE9\xA2\x98\xE5\xB1\x82\xE7\xBA\xA7\n"
     "\n"
-    "- \xe5\x88\x97\xe8\xa1\xa8\xe9\xa1\xb9\xe4\xb8\x80\n"
-    "- \xe5\x88\x97\xe8\xa1\xa8\xe9\xa1\xb9\xe4\xba\x8c\n"
+    "\xE6\xAD\xA3\xE6\x96\x87\xE7\x94\xA8 Segoe UI 15\xEF\xBC\x8C\xE6\xA0\x87"
+    "\xE9\xA2\x98\xE6\x9B\xB4\xE5\xA4\xA7\xE6\x9B\xB4\xE7\xB2\x97\xE3\x80\x82\n"
     "\n"
-    "> \xe5\xbc\x95\xe7\x94\xa8\n";
+    "> \xE5\xBC\x95\xE7\x94\xA8\xE5\x9D\x97\xE5\xB7\xA6\xE4\xBE\xA7\xE6\x9C\x89"
+    "\xE4\xB8\x80\xE6\x9D\xA1\xE7\xAB\x96\xE7\xBA\xBF\xE3\x80\x82\n"
+    "\n"
+    "- \xE5\x88\x97\xE8\xA1\xA8\xE9\xA1\xB9\xE4\xB8\x80\n"
+    "- \xE5\x88\x97\xE8\xA1\xA8\xE9\xA1\xB9\xE4\xBA\x8C\n"
+    "\n"
+    "```c\n"
+    "int x = 0;  /* \xE7\xAD\x89\xE5\xAE\xBD\xE5\xAD\x97\xE4\xBD\x93 + \xE5\xBA\x95"
+    "\xE7\xBA\xB9 */\n"
+    "```\n"
+    "\n"
+    "---\n";
 
 /* ---------------------------------------------------------------- DPI */
 
@@ -93,20 +112,31 @@ static void app_update_dpi(HWND hwnd)
 
 /* ---------------------------------------------------------------- devices */
 
+static void app_make_palette(ID2D1RenderTarget *rt, xie_palette *pal)
+{
+    ZeroMemory(pal, sizeof(*pal));
+    ID2D1RenderTarget_CreateSolidColorBrush(rt, &k_text, NULL, &pal->text);
+    ID2D1RenderTarget_CreateSolidColorBrush(rt, &k_muted, NULL, &pal->muted);
+    ID2D1RenderTarget_CreateSolidColorBrush(rt, &k_sel, NULL, &pal->sel);
+    ID2D1RenderTarget_CreateSolidColorBrush(rt, &k_accent, NULL, &pal->accent);
+    ID2D1RenderTarget_CreateSolidColorBrush(rt, &k_code_bg, NULL, &pal->code_bg);
+    ID2D1RenderTarget_CreateSolidColorBrush(rt, &k_rule, NULL, &pal->rule);
+}
+
+static void app_release_palette(xie_palette *pal)
+{
+    if (pal->text) ID2D1SolidColorBrush_Release(pal->text);
+    if (pal->muted) ID2D1SolidColorBrush_Release(pal->muted);
+    if (pal->sel) ID2D1SolidColorBrush_Release(pal->sel);
+    if (pal->accent) ID2D1SolidColorBrush_Release(pal->accent);
+    if (pal->code_bg) ID2D1SolidColorBrush_Release(pal->code_bg);
+    if (pal->rule) ID2D1SolidColorBrush_Release(pal->rule);
+    ZeroMemory(pal, sizeof(*pal));
+}
+
 static void app_release_rt(void)
 {
-    if (g.brush_text) {
-        ID2D1SolidColorBrush_Release(g.brush_text);
-        g.brush_text = NULL;
-    }
-    if (g.brush_sel) {
-        ID2D1SolidColorBrush_Release(g.brush_sel);
-        g.brush_sel = NULL;
-    }
-    if (g.brush_accent) {
-        ID2D1SolidColorBrush_Release(g.brush_accent);
-        g.brush_accent = NULL;
-    }
+    app_release_palette(&g.pal);
     if (g.rt) {
         ID2D1HwndRenderTarget_Release(g.rt);
         g.rt = NULL;
@@ -190,14 +220,7 @@ static HRESULT app_ensure_rt(void)
     HRESULT hr = ID2D1Factory_CreateHwndRenderTarget(g.d2d_factory, &rtp, &htp, &g.rt);
     if (FAILED(hr)) return hr;
 
-    D2D1_COLOR_F text_color = {0.14f, 0.14f, 0.16f, 1.0f};
-    D2D1_COLOR_F sel_color = {0.72f, 0.82f, 0.96f, 1.0f};
-    D2D1_COLOR_F accent = {0.16f, 0.42f, 0.86f, 1.0f};
-
-    ID2D1RenderTarget *rt = (ID2D1RenderTarget *)g.rt;
-    ID2D1RenderTarget_CreateSolidColorBrush(rt, &text_color, NULL, &g.brush_text);
-    ID2D1RenderTarget_CreateSolidColorBrush(rt, &sel_color, NULL, &g.brush_sel);
-    ID2D1RenderTarget_CreateSolidColorBrush(rt, &accent, NULL, &g.brush_accent);
+    app_make_palette((ID2D1RenderTarget *)g.rt, &g.pal);
     return S_OK;
 }
 
@@ -228,10 +251,9 @@ static void app_paint(HWND hwnd)
         ID2D1RenderTarget *rt = (ID2D1RenderTarget *)g.rt;
         ID2D1HwndRenderTarget_BeginDraw(g.rt);
 
-        D2D1_COLOR_F bg = {0.98f, 0.98f, 0.97f, 1.0f};
-        ID2D1RenderTarget_Clear(rt, &bg);
+        ID2D1RenderTarget_Clear(rt, &k_bg);
 
-        xie_ed_paint(&g.ed, rt, g.brush_text, g.brush_sel, g.brush_accent, XIE_TEXT_X, XIE_TEXT_Y);
+        xie_ed_paint(&g.ed, rt, &g.pal, XIE_TEXT_X, XIE_TEXT_Y);
 
         if (g_debug) app_paint_debug(rt);
 
@@ -623,12 +645,12 @@ static void app_paint_debug(ID2D1RenderTarget *rt)
     box.top = 6.0f;
     box.right = 720.0f;
     box.bottom = 96.0f;
-    ID2D1RenderTarget_FillRectangle(rt, &box, (ID2D1Brush *)g.brush_sel);
+    ID2D1RenderTarget_FillRectangle(rt, &box, (ID2D1Brush *)g.pal.sel);
 
     D2D1_POINT_2F at;
     at.x = 14.0f;
     at.y = 10.0f;
-    ID2D1RenderTarget_DrawTextLayout(rt, at, lay, (ID2D1Brush *)g.brush_text,
+    ID2D1RenderTarget_DrawTextLayout(rt, at, lay, (ID2D1Brush *)g.pal.text,
                                      D2D1_DRAW_TEXT_OPTIONS_NONE);
     IDWriteTextLayout_Release(lay);
 
@@ -638,7 +660,7 @@ static void app_paint_debug(ID2D1RenderTarget *rt)
     dot.top = (float)c.y / g.scale - 4.0f;
     dot.right = (float)c.x / g.scale + 4.0f;
     dot.bottom = (float)c.y / g.scale + 4.0f;
-    ID2D1RenderTarget_FillRectangle(rt, &dot, (ID2D1Brush *)g.brush_accent);
+    ID2D1RenderTarget_FillRectangle(rt, &dot, (ID2D1Brush *)g.pal.accent);
 }
 
 /* Microsoft Pinyin is a TSF IME: it ignores CANDIDATEFORM and instead asks the
@@ -953,6 +975,83 @@ static int app_register_class(HINSTANCE inst)
     wc.hbrBackground = NULL;
     wc.lpszClassName = XIE_CLASS_NAME;
     return RegisterClassExW(&wc) != 0;
+}
+
+/* ------------------------------------------------------- offscreen target */
+
+/* A WIC-backed D2D target: --shot renders one frame into it and saves the
+ * pixels; --smoke's style probe draws into one and reads pixels back. */
+typedef struct {
+    IWICImagingFactory *wic;
+    IWICBitmap *bmp;
+    ID2D1RenderTarget *rt;
+} offscreen;
+
+static int app_offscreen_new(UINT32 w, UINT32 h, offscreen *out)
+{
+    ZeroMemory(out, sizeof(*out));
+    if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+                                &IID_IWICImagingFactory, (void **)&out->wic)) ||
+        FAILED(IWICImagingFactory_CreateBitmap(out->wic, w, h, &GUID_WICPixelFormat32bppPBGRA,
+                                               WICBitmapCacheOnLoad, &out->bmp)) ||
+        !out->bmp) {
+        return -1;
+    }
+
+    D2D1_RENDER_TARGET_PROPERTIES rtp;
+    ZeroMemory(&rtp, sizeof(rtp));
+    rtp.type = D2D1_RENDER_TARGET_TYPE_DEFAULT;
+    rtp.pixelFormat.format = DXGI_FORMAT_UNKNOWN;
+    rtp.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+    rtp.dpiX = 96.0f;
+    rtp.dpiY = 96.0f;
+    rtp.usage = D2D1_RENDER_TARGET_USAGE_NONE;
+    rtp.minLevel = D2D1_FEATURE_LEVEL_DEFAULT;
+    if (FAILED(ID2D1Factory_CreateWicBitmapRenderTarget(g.d2d_factory, out->bmp, &rtp, &out->rt))) {
+        return -1;
+    }
+    return 0;
+}
+
+static void app_offscreen_free(offscreen *o)
+{
+    if (o->rt) ID2D1RenderTarget_Release(o->rt);
+    if (o->bmp) IWICBitmap_Release(o->bmp);
+    if (o->wic) IWICImagingFactory_Release(o->wic);
+    ZeroMemory(o, sizeof(*o));
+}
+
+/* One pixel as 8-bit BGRA, which is the target's format. */
+static int app_pixel(IWICBitmap *bmp, int x, int y, BYTE out[4])
+{
+    WICRect area;
+    area.X = x;
+    area.Y = y;
+    area.Width = 1;
+    area.Height = 1;
+
+    IWICBitmapLock *lock = NULL;
+    if (FAILED(IWICBitmap_Lock(bmp, &area, WICBitmapLockRead, &lock)) || !lock) return -1;
+
+    UINT32 size = 0;
+    BYTE *data = NULL;
+    int ok = -1;
+    if (SUCCEEDED(IWICBitmapLock_GetDataPointer(lock, &size, &data)) && data && size >= 4) {
+        memcpy(out, data, 4);
+        ok = 0;
+    }
+    IWICBitmapLock_Release(lock);
+    return ok;
+}
+
+/* A pixel matching a palette colour: D2D writes opaque fills exactly, and the
+ * tolerance only absorbs the 0..1 -> 0..255 rounding. */
+static int app_pixel_is(const BYTE px[4], const D2D1_COLOR_F *want)
+{
+    int b = (int)px[0] - (int)(want->b * 255.0f + 0.5f);
+    int g = (int)px[1] - (int)(want->g * 255.0f + 0.5f);
+    int r = (int)px[2] - (int)(want->r * 255.0f + 0.5f);
+    return b >= -3 && b <= 3 && g >= -3 && g <= 3 && r >= -3 && r <= 3;
 }
 
 /* ---------------------------------------------------------------- smoke */
@@ -1758,6 +1857,255 @@ static int xie_smoke_wrap_scroll(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     return rc;
 }
 
+/* Structural styling (#6): a line's font follows the block it belongs to, and
+ * is re-resolved when a block changes around a line whose own bytes did not
+ * change (a fence above it turning into a paragraph). */
+static int xie_smoke_text_styles(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    int rc = 0;
+
+    static const char doc[] = "# h1\n"
+                              "### h3\n"
+                              "plain\n"
+                              "```\n"
+                              "code\n"
+                              "```\n"
+                              "> quote\n"
+                              "- item\n";
+    xie_editor ed;
+    xie_ed_init(&ed, dw, fmt);
+    xie_ed_set_text(&ed, doc, sizeof(doc) - 1);
+    xie_ed_viewport(&ed, 600.0f, 600.0f);
+    xie_ed_prepare_view(&ed);
+
+    if (xie_ed_line_style(&ed, 0) != XIE_STYLE_H1) rc = 2;
+    if (xie_ed_line_style(&ed, 1) != XIE_STYLE_H3) rc = 3;
+    if (xie_ed_line_style(&ed, 2) != XIE_STYLE_BODY) rc = 4;
+    if (xie_ed_line_style(&ed, 3) != XIE_STYLE_CODE) rc = 5; /* the fence line */
+    if (xie_ed_line_style(&ed, 4) != XIE_STYLE_CODE) rc = 6;
+    if (xie_ed_line_style(&ed, 6) != XIE_STYLE_BODY) rc = 7; /* quote: bar, not a font */
+    if (xie_ed_line_style(&ed, 7) != XIE_STYLE_BODY) rc = 8; /* list: marker color only */
+
+    /* Same line bytes, different block above: the layout must be rebuilt in the
+     * new style. The 40 digits make the two formats measurably different, so
+     * the caret's x is evidence of the format actually used, not just a flag. */
+    static const char fenced[] = "```\n0123456789012345678901234567890123456789\n```\n";
+    xie_ed_set_text(&ed, fenced, sizeof(fenced) - 1);
+    xie_ed_viewport(&ed, 600.0f, 600.0f);
+    xie_ed_prepare_view(&ed);
+    if (xie_ed_line_style(&ed, 1) != XIE_STYLE_CODE) rc = 9;
+
+    ed.caret = ed.anchor = 44; /* end of the 40-digit line, after the fence */
+    float x_code = 0.0f, y = 0.0f, h = 0.0f;
+    xie_ed_caret_metrics(&ed, &x_code, &y, &h);
+
+    /* Replace the opening fence with "a": line 1 keeps every byte. */
+    ed.caret = ed.anchor = 0;
+    for (int k = 0; k < 3; k++) xie_ed_key(&ed, VK_RIGHT, 0, 1);
+    xie_ed_char(&ed, L'a');
+    if (!ed_is(&ed, "a\n0123456789012345678901234567890123456789\n```\n")) rc = 10;
+
+    xie_ed_prepare_view(&ed);
+    if (xie_ed_line_style(&ed, 1) != XIE_STYLE_BODY) rc = 11;
+
+    ed.caret = ed.anchor = 42; /* the same 40 digits, two bytes earlier */
+    float x_body = 0.0f;
+    xie_ed_caret_metrics(&ed, &x_body, &y, &h);
+    if (x_body < x_code + 10.0f) {
+        printf("text-styles: code x=%.1f body x=%.1f\n", x_code, x_body);
+        rc = 12;
+    }
+
+    /* Heading sizes are real too: the same ten letters are wider as an H1 than
+     * as the body line above it. */
+    static const char head[] = "abcdefghij\n# abcdefghij\n";
+    xie_ed_set_text(&ed, head, sizeof(head) - 1);
+    xie_ed_viewport(&ed, 600.0f, 600.0f);
+    xie_ed_prepare_view(&ed);
+    ed.caret = ed.anchor = 10;
+    float x_body10 = 0.0f;
+    xie_ed_caret_metrics(&ed, &x_body10, &y, &h);
+    ed.caret = ed.anchor = 23; /* "# abcdefghij" is 12 characters from byte 11 */
+    float x_head = 0.0f;
+    xie_ed_caret_metrics(&ed, &x_head, &y, &h);
+    if (x_head < x_body10 + 5.0f) {
+        printf("text-styles: body10 x=%.1f head x=%.1f\n", x_body10, x_head);
+        rc = 13;
+    }
+
+    /* Opening one screenful of a code-heavy document must not lay out all of
+     * it: styling is applied to the visible range, not to the document. */
+    const size_t n_code = 200;
+    size_t cap = 4 + n_code * 7 + 4 + 1;
+    char *many = (char *)malloc(cap);
+    if (!many) {
+        rc = 15;
+    } else {
+        size_t n = 0;
+        memcpy(many + n, "```\n", 4);
+        n += 4;
+        for (size_t i = 0; i < n_code; i++) {
+            memcpy(many + n, "x = 1;\n", 7);
+            n += 7;
+        }
+        memcpy(many + n, "```\n", 4);
+        n += 4;
+
+        xie_ed_set_text(&ed, many, n);
+        xie_ed_viewport(&ed, 600.0f, 300.0f);
+        xie_ed_reset_lines_rebuilt(&ed);
+        xie_ed_prepare_view(&ed);
+        /* 300 DIPs hold 12 visual lines; the settle walk adds one or two. A
+         * whole-document pass would be 202. */
+        if (xie_ed_lines_rebuilt(&ed) > 20) {
+            printf("text-styles: prepare built %zu layouts\n", xie_ed_lines_rebuilt(&ed));
+            rc = 14;
+        }
+        free(many);
+    }
+
+    xie_ed_free(&ed);
+    if (rc) printf("text-styles smoke: check %d failed\n", rc);
+    return rc;
+}
+
+/* Ticket #6 acceptance criteria 1 and 2: the block kinds are visually
+ * distinguishable, and scrolling does not separate a decoration from its
+ * block. The probe paints into an offscreen target and samples pixels at
+ * coordinates computed from the line grid alone (logical line i occupies
+ * [i*line_h, (i+1)*line_h) because every line here is short), so a decoration
+ * drawn for the wrong line disagrees with the samples. */
+static int xie_smoke_style_pixels(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    int rc = 0;
+    const UINT32 W = 600, H = 400;
+    const float ox = XIE_TEXT_X, oy = XIE_TEXT_Y;
+
+    /* Line 2 is code, 5 a thematic break, 7 a quote, 9 a list item. */
+    static const char doc[] = "para\n"
+                              "```\n"
+                              "code\n"
+                              "```\n"
+                              "\n"
+                              "---\n"
+                              "\n"
+                              "> quote\n"
+                              "\n"
+                              "- item\n";
+
+    offscreen off;
+    if (app_offscreen_new(W, H, &off) != 0) return 2;
+
+    xie_palette pal;
+    app_make_palette(off.rt, &pal);
+
+    xie_editor ed;
+    xie_ed_init(&ed, dw, fmt);
+    xie_ed_set_text(&ed, doc, sizeof(doc) - 1);
+    xie_ed_viewport(&ed, (float)W - ox, (float)H - oy);
+    ed.caret = ed.anchor = sizeof(doc) - 1; /* caret away from every probe cell */
+
+    /* 0 = aligned, 7.5 = fractional and not a line multiple, 13 = scrolled. */
+    static const float k_scroll[] = {0.0f, 7.5f, 13.0f};
+    for (size_t s = 0; s < sizeof(k_scroll) / sizeof(k_scroll[0]) && rc == 0; s++) {
+        const float scroll = k_scroll[s];
+        ed.scroll = scroll;
+
+        ID2D1RenderTarget_BeginDraw(off.rt);
+        ID2D1RenderTarget_Clear(off.rt, &k_bg);
+        xie_ed_paint(&ed, off.rt, &pal, ox, oy);
+        ID2D1RenderTarget_EndDraw(off.rt, NULL, NULL);
+
+        const float lh = ed.line_h;
+        const int code_top = (int)(oy + lh - scroll);
+        const int code_mid = (int)(oy + 2.5f * lh - scroll);
+        const int below_fence = (int)(oy + 4.5f * lh - scroll);
+        BYTE px[4];
+
+        /* Code background covers its three lines and stops at both neighbours. */
+        if (app_pixel(off.bmp, 500, code_mid, px) != 0 || !app_pixel_is(px, &k_code_bg)) rc = 3;
+        if (app_pixel(off.bmp, 500, code_top + 3, px) != 0 || !app_pixel_is(px, &k_code_bg)) rc = 4;
+        if (app_pixel(off.bmp, 500, code_top - 3, px) != 0 || !app_pixel_is(px, &k_bg)) rc = 5;
+        if (app_pixel(off.bmp, 500, below_fence, px) != 0 || !app_pixel_is(px, &k_bg)) rc = 6;
+
+        /* Quote bar sits in the gutter, on the quote line only. */
+        const int quote_mid = (int)(oy + 7.5f * lh - scroll);
+        const int above_quote = (int)(oy + 6.5f * lh - scroll);
+        if (app_pixel(off.bmp, (int)ox - 12, quote_mid, px) != 0 || !app_pixel_is(px, &k_muted))
+            rc = 7;
+        if (app_pixel(off.bmp, (int)ox - 4, quote_mid, px) != 0 || !app_pixel_is(px, &k_bg)) rc = 8;
+        if (app_pixel(off.bmp, (int)ox - 12, above_quote, px) != 0 || !app_pixel_is(px, &k_bg))
+            rc = 9;
+
+        /* Thematic break: a thin rule on its line, background around it. */
+        const int hr_mid = (int)(oy + 5.5f * lh - scroll);
+        if (app_pixel(off.bmp, 500, hr_mid, px) != 0 || !app_pixel_is(px, &k_rule)) rc = 10;
+        if (app_pixel(off.bmp, 500, hr_mid - 8, px) != 0 || !app_pixel_is(px, &k_bg)) rc = 11;
+
+        /* The list marker is accent-coloured; body text would be grey, where
+         * the blue channel does not exceed red by this margin. */
+        const int list_mid = (int)(oy + 9.5f * lh - scroll);
+        int accent = 0;
+        for (int y = list_mid - 10; y <= list_mid + 6 && !accent; y++) {
+            for (int x = (int)ox + 1; x <= (int)ox + 12; x++) {
+                if (app_pixel(off.bmp, x, y, px) != 0) continue;
+                if ((int)px[0] - (int)px[2] > 60) accent = 1;
+            }
+        }
+        if (!accent) rc = 12;
+    }
+
+    /* A wrapped code line at the end of its block: the background must span
+     * every visual row of the line, not one row per logical line. The fence is
+     * left unclosed so the long line is the block's last logical line (a
+     * closing fence would make the bottom row short, hiding the bug); if the
+     * decoration height ignored the visual count, the tail of the wrapped line
+     * would sit on the page background. */
+    if (rc == 0) {
+        static const size_t n_long = 200;
+        const size_t cap = 4 + n_long;
+        char *text = (char *)malloc(cap);
+        if (!text) {
+            rc = 13;
+        } else {
+            size_t n = 0;
+            memcpy(text + n, "```\n", 4);
+            n += 4;
+            memset(text + n, 'a', n_long);
+            n += n_long;
+
+            xie_ed_set_text(&ed, text, n);
+            xie_ed_viewport(&ed, 160.0f, 400.0f);
+            ed.scroll = 0.0f;
+            ed.caret = ed.anchor = 0;
+            free(text);
+
+            ID2D1RenderTarget_BeginDraw(off.rt);
+            ID2D1RenderTarget_Clear(off.rt, &k_bg);
+            xie_ed_paint(&ed, off.rt, &pal, ox, oy);
+            ID2D1RenderTarget_EndDraw(off.rt, NULL, NULL);
+
+            /* Rows: the fence (1), then the long line's visual rows. */
+            int nvis = xie_ed_visual_measure(&ed, 1);
+            int last_row = (int)(oy + (float)(nvis + 1) * ed.line_h - ed.line_h * 0.5f);
+            int after = (int)(oy + (float)(nvis + 1) * ed.line_h + ed.line_h * 0.5f);
+            BYTE px[4];
+            if (nvis < 2) rc = 14;
+            if (app_pixel(off.bmp, (int)ox + 150, last_row, px) != 0 ||
+                !app_pixel_is(px, &k_code_bg))
+                rc = 15;
+            if (app_pixel(off.bmp, (int)ox + 150, after, px) != 0 || !app_pixel_is(px, &k_bg))
+                rc = 16;
+        }
+    }
+
+    xie_ed_free(&ed);
+    app_release_palette(&pal);
+    app_offscreen_free(&off);
+    if (rc) printf("style-pixels smoke: check %d failed\n", rc);
+    return rc;
+}
+
 /* Editor-level manual-checklist items that do not need a window: click maps to
  * a text position, the movement keys move the caret, Shift extends the
  * selection, a typed character replaces a selection, Backspace/Delete remove
@@ -1963,6 +2311,14 @@ int xie_smoke(void)
         /* Soft-wrap scroll/estimate correction (slice 3). */
         if (rc == 0 && xie_smoke_wrap_scroll(g.dw_factory, g.fmt_body) != 0) rc = 20;
 
+        /* Structural styling (#6): block-derived formats, and their
+         * invalidation when only the block context changed. */
+        if (rc == 0 && xie_smoke_text_styles(g.dw_factory, g.fmt_body) != 0) rc = 21;
+
+        /* Structural styling (#6): the decorations and their alignment under
+         * scroll, checked on real pixels. */
+        if (rc == 0 && xie_smoke_style_pixels(g.dw_factory, g.fmt_body) != 0) rc = 22;
+
         xie_ed_free(&ed);
         app_release_all();
     }
@@ -2023,86 +2379,58 @@ int xie_shot(const char *path, const xie_shot_ops *ops)
 
     const UINT32 W = 900, H = 620;
     int rc = 1;
-    IWICImagingFactory *wic = NULL;
-    IWICBitmap *bmp = NULL;
-    ID2D1RenderTarget *rt = NULL;
+    offscreen off;
+    if (app_offscreen_new(W, H, &off) == 0) {
+        xie_palette pal;
+        app_make_palette(off.rt, &pal);
 
-    if (SUCCEEDED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
-                                   &IID_IWICImagingFactory, (void **)&wic)) &&
-        SUCCEEDED(IWICImagingFactory_CreateBitmap(wic, W, H, &GUID_WICPixelFormat32bppPBGRA,
-                                                  WICBitmapCacheOnLoad, &bmp))) {
-        D2D1_RENDER_TARGET_PROPERTIES rtp;
-        rtp.type = D2D1_RENDER_TARGET_TYPE_DEFAULT;
-        rtp.pixelFormat.format = DXGI_FORMAT_UNKNOWN;
-        rtp.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
-        rtp.dpiX = 96.0f;
-        rtp.dpiY = 96.0f;
-        rtp.usage = D2D1_RENDER_TARGET_USAGE_NONE;
-        rtp.minLevel = D2D1_FEATURE_LEVEL_DEFAULT;
-
-        if (SUCCEEDED(ID2D1Factory_CreateWicBitmapRenderTarget(g.d2d_factory, bmp, &rtp, &rt))) {
-            D2D1_COLOR_F c_text = {0.14f, 0.14f, 0.16f, 1.0f};
-            D2D1_COLOR_F c_sel = {0.72f, 0.82f, 0.96f, 1.0f};
-            D2D1_COLOR_F c_accent = {0.16f, 0.42f, 0.86f, 1.0f};
-            ID2D1SolidColorBrush *br_text = NULL, *br_sel = NULL, *br_accent = NULL;
-            ID2D1RenderTarget_CreateSolidColorBrush(rt, &c_text, NULL, &br_text);
-            ID2D1RenderTarget_CreateSolidColorBrush(rt, &c_sel, NULL, &br_sel);
-            ID2D1RenderTarget_CreateSolidColorBrush(rt, &c_accent, NULL, &br_accent);
-
-            xie_editor ed;
-            xie_ed_init(&ed, g.dw_factory, g.fmt_body);
-            if (ops && ops->text) {
-                xie_ed_set_text(&ed, ops->text, strlen(ops->text));
-            } else {
-                xie_ed_set_text(&ed, kSample, sizeof(kSample) - 1);
-            }
-            xie_ed_viewport(&ed, (float)W - XIE_TEXT_X * 2.0f, (float)H - XIE_TEXT_Y * 2.0f);
-            ed.anchor = 0; /* show a selection in the shot */
-            ed.caret = 40;
-            if (ed.caret > ed.buf.len) ed.caret = ed.buf.len;
-            ed.caret_on = 1;
-
-            if (ops) {
-                if (ops->sel_a >= 0) ed.anchor = (size_t)ops->sel_a;
-                if (ops->sel_b >= 0) ed.caret = (size_t)ops->sel_b;
-                if (ed.anchor > ed.buf.len) ed.anchor = ed.buf.len;
-                if (ed.caret > ed.buf.len) ed.caret = ed.buf.len;
-                if (ops->scroll >= 0.0f) ed.scroll = ops->scroll;
-                if (ops->type && ops->type[0]) {
-                    WCHAR wide[256];
-                    int n = MultiByteToWideChar(CP_UTF8, 0, ops->type, -1, wide, 256);
-                    if (n > 1) {
-                        for (int k = 0; k < n - 1; k++) xie_ed_char(&ed, wide[k]);
-                    }
-                }
-                if (ops->compose && ops->compose[0]) {
-                    WCHAR wide[256];
-                    int n = MultiByteToWideChar(CP_UTF8, 0, ops->compose, -1, wide, 256);
-                    if (n > 1) {
-                        xie_ed_ime_start(&ed);
-                        xie_ed_ime_compose(&ed, wide, (UINT32)(n - 1));
-                    }
-                }
-            }
-
-            ID2D1RenderTarget_BeginDraw(rt);
-            D2D1_COLOR_F bg = {0.98f, 0.98f, 0.97f, 1.0f};
-            ID2D1RenderTarget_Clear(rt, &bg);
-            xie_ed_paint(&ed, rt, br_text, br_sel, br_accent, XIE_TEXT_X, XIE_TEXT_Y);
-            ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
-
-            rc = wic_save_png(bmp, path);
-
-            xie_ed_free(&ed);
-            if (br_text) ID2D1SolidColorBrush_Release(br_text);
-            if (br_sel) ID2D1SolidColorBrush_Release(br_sel);
-            if (br_accent) ID2D1SolidColorBrush_Release(br_accent);
+        xie_editor ed;
+        xie_ed_init(&ed, g.dw_factory, g.fmt_body);
+        if (ops && ops->text) {
+            xie_ed_set_text(&ed, ops->text, strlen(ops->text));
+        } else {
+            xie_ed_set_text(&ed, kSample, sizeof(kSample) - 1);
         }
-    }
+        xie_ed_viewport(&ed, (float)W - XIE_TEXT_X * 2.0f, (float)H - XIE_TEXT_Y * 2.0f);
+        ed.anchor = 0; /* show a selection in the shot */
+        ed.caret = 40;
+        if (ed.caret > ed.buf.len) ed.caret = ed.buf.len;
+        ed.caret_on = 1;
 
-    if (rt) ID2D1RenderTarget_Release(rt);
-    if (bmp) IWICBitmap_Release(bmp);
-    if (wic) IWICImagingFactory_Release(wic);
+        if (ops) {
+            if (ops->sel_a >= 0) ed.anchor = (size_t)ops->sel_a;
+            if (ops->sel_b >= 0) ed.caret = (size_t)ops->sel_b;
+            if (ed.anchor > ed.buf.len) ed.anchor = ed.buf.len;
+            if (ed.caret > ed.buf.len) ed.caret = ed.buf.len;
+            if (ops->scroll >= 0.0f) ed.scroll = ops->scroll;
+            if (ops->type && ops->type[0]) {
+                WCHAR wide[256];
+                int n = MultiByteToWideChar(CP_UTF8, 0, ops->type, -1, wide, 256);
+                if (n > 1) {
+                    for (int k = 0; k < n - 1; k++) xie_ed_char(&ed, wide[k]);
+                }
+            }
+            if (ops->compose && ops->compose[0]) {
+                WCHAR wide[256];
+                int n = MultiByteToWideChar(CP_UTF8, 0, ops->compose, -1, wide, 256);
+                if (n > 1) {
+                    xie_ed_ime_start(&ed);
+                    xie_ed_ime_compose(&ed, wide, (UINT32)(n - 1));
+                }
+            }
+        }
+
+        ID2D1RenderTarget_BeginDraw(off.rt);
+        ID2D1RenderTarget_Clear(off.rt, &k_bg);
+        xie_ed_paint(&ed, off.rt, &pal, XIE_TEXT_X, XIE_TEXT_Y);
+        ID2D1RenderTarget_EndDraw(off.rt, NULL, NULL);
+
+        rc = wic_save_png(off.bmp, path);
+
+        xie_ed_free(&ed);
+        app_release_palette(&pal);
+    }
+    app_offscreen_free(&off);
 
     app_release_all();
     CoUninitialize();

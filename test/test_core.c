@@ -85,6 +85,87 @@ static void test_kinds(void)
     CHECK(kind_of("```\ncode\n```\n") == XIE_BLOCK_CODE, "fenced code");
 }
 
+/* Heading level of the first block, 0 when the block is not a heading. */
+static unsigned char level_of(const char *text)
+{
+    xie_blocks b;
+    xie_blocks_init(&b);
+    xie_blocks_build(&b, text, strlen(text));
+    unsigned char level = b.count ? b.items[0].level : 0;
+    xie_blocks_free(&b);
+    return level;
+}
+
+/* The level is part of the block because structural styling sizes h1..h6 by
+ * it; losing it would make every heading the same size. */
+static void test_heading_levels(void)
+{
+    CHECK(level_of("# t\n") == 1, "h1 level");
+    CHECK(level_of("### t\n") == 3, "h3 level");
+    CHECK(level_of("###### t\n") == 6, "h6 level");
+    CHECK(level_of("  ## t\n") == 2, "indented heading keeps its level");
+    CHECK(level_of("## \n") == 2, "an empty heading still has a level");
+    CHECK(level_of("####### t\n") == 0, "seven hashes has no level");
+    CHECK(level_of("#nospace\n") == 0, "a hash without a space is text");
+    CHECK(level_of("body\n") == 0, "a paragraph has no level");
+    CHECK(level_of("> # quoted\n") == 0, "a quoted hash is not a heading");
+    CHECK(level_of("```\n# code\n```\n") == 0, "a hashed line in code is not a heading");
+
+    /* A heading splits from what follows, so the paragraph after it must not
+     * inherit the level. This is the failure a level stored in the scan state
+     * would produce. */
+    static const char doc[] = "# t\nbody\n";
+    xie_blocks b;
+    xie_blocks_init(&b);
+    CHECK(xie_blocks_build(&b, doc, sizeof(doc) - 1) == 0, "build heading + body");
+    CHECK(b.count == 2 && b.items[0].level == 1, "the heading is level 1");
+    CHECK(b.count == 2 && b.items[1].level == 0, "the paragraph after it has no level");
+    xie_blocks_free(&b);
+}
+
+/* The list marker is a per-line byte range: the block table groups whole
+ * lines, but the renderer colors just the "-" or "1." of each item. The range
+ * includes the item's indentation, so it always starts at the line start. */
+static void test_list_marker(void)
+{
+    CHECK(xie_list_marker_len("- item", 6) == 1, "dash marker");
+    CHECK(xie_list_marker_len("* item", 6) == 1, "star marker");
+    CHECK(xie_list_marker_len("+ item", 6) == 1, "plus marker");
+    CHECK(xie_list_marker_len("12. item", 8) == 3, "ordered marker");
+    CHECK(xie_list_marker_len("3) item", 7) == 2, "paren ordered marker");
+    CHECK(xie_list_marker_len("  - item", 8) == 3, "indented marker spans the indent");
+    CHECK(xie_list_marker_len("\t- item", 7) == 0, "a tab is four columns, so not a list");
+
+    /* These are not list markers, and the renderer must not color them. */
+    CHECK(xie_list_marker_len("    - deep", 10) == 0, "four columns of indent is not a list");
+    CHECK(xie_list_marker_len("-nospace", 8) == 0, "a marker needs a space after it");
+    CHECK(xie_list_marker_len("---", 3) == 0, "a thematic break is not a list item");
+    CHECK(xie_list_marker_len("1.only", 6) == 0, "an ordered marker needs a space");
+    CHECK(xie_list_marker_len("text - item", 11) == 0, "a marker only starts a line");
+    CHECK(xie_list_marker_len("> - quoted", 10) == 0, "a quoted dash is not a list item");
+    CHECK(xie_list_marker_len("", 0) == 0, "an empty line has no marker");
+
+    /* Every line of a list block is an item line (the scanner merges only
+     * same-kind lines), so a zero marker inside one would be a block the
+     * renderer silently draws uncolored. */
+    static const char doc[] = "- one\n  1. two\n* three\n";
+    size_t starts[3];
+    starts[0] = 0;
+    starts[1] = 6;
+    starts[2] = 15;
+    xie_blocks b;
+    xie_blocks_init(&b);
+    CHECK(xie_blocks_build(&b, doc, sizeof(doc) - 1) == 0, "build a list block");
+    CHECK(b.count == 1 && b.items[0].kind == XIE_BLOCK_LIST, "three items are one list block");
+    for (size_t i = 0; i < 3; i++) {
+        size_t begin = starts[i];
+        size_t end = begin;
+        while (end < sizeof(doc) - 1 && doc[end] != '\n') end++;
+        CHECK(xie_list_marker_len(doc + begin, end - begin) > 0, "every list line has a marker");
+    }
+    xie_blocks_free(&b);
+}
+
 static void test_grouping(void)
 {
     /* consecutive lines of one kind stay one block */
@@ -1219,6 +1300,8 @@ static void test_undo_replace(void)
 int main(void)
 {
     test_kinds();
+    test_heading_levels();
+    test_list_marker();
     test_grouping();
     test_coverage_samples();
     test_parse_budget();

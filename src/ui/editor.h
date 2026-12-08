@@ -18,6 +18,22 @@
 
 #define XIE_COMP_MAX 256
 
+/* Text style of a line: the font it is laid out in. Resolved from the block the
+ * line belongs to (heading level, code block), see ADR-0011. Only the font
+ * differs; every style keeps the same line box, so the visual-line model and
+ * scrolling stay uniform (ADR-0010). */
+typedef enum {
+    XIE_STYLE_BODY = 0,
+    XIE_STYLE_H1,
+    XIE_STYLE_H2,
+    XIE_STYLE_H3,
+    XIE_STYLE_H4,
+    XIE_STYLE_H5,
+    XIE_STYLE_H6,
+    XIE_STYLE_CODE,
+    XIE_STYLE_COUNT
+} xie_text_style;
+
 typedef struct {
     size_t start;  /* byte offset of the line in the buffer */
     size_t len;    /* bytes, newline excluded */
@@ -25,8 +41,9 @@ typedef struct {
     WCHAR *w;      /* UTF-16 mirror, built on demand */
     UINT32 wlen;
     IDWriteTextLayout *lay;
-    int nvis;     /* visual lines once measured; 0 = not measured yet */
-    int nvis_est; /* estimate used by the visual index until measured */
+    int nvis;            /* visual lines once measured; 0 = not measured yet */
+    int nvis_est;        /* estimate used by the visual index until measured */
+    unsigned char style; /* xie_text_style this layout was built with */
 } xie_line;
 
 typedef struct {
@@ -49,7 +66,8 @@ typedef struct {
     float layout_width;
 
     IDWriteTextFormat *fmt;
-    IDWriteTextFormat *fmt_wrap; /* wrap-enabled copy of fmt: visual-line measurement */
+    IDWriteTextFormat *fmt_style[XIE_STYLE_COUNT]; /* wrap-enabled format per style */
+    float style_em[XIE_STYLE_COUNT];               /* that format's font size, in DIPs */
     IDWriteFactory *dw;
 
     int *vis_tree;  /* Fenwick tree of per-line visual counts (ADR-0010) */
@@ -102,8 +120,19 @@ void xie_ed_break_undo(xie_editor *e);
 void xie_ed_undo_depth(const xie_editor *e, size_t *undoable, size_t *redoable);
 
 void xie_ed_viewport(xie_editor *e, float w, float h);
-void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt, ID2D1SolidColorBrush *text,
-                  ID2D1SolidColorBrush *sel, ID2D1SolidColorBrush *accent, float ox, float oy);
+
+/* The brushes structural styling draws with. The host owns them: D2D brushes
+ * belong to one render target and die with it. */
+typedef struct {
+    ID2D1SolidColorBrush *text;    /* body and heading glyphs */
+    ID2D1SolidColorBrush *muted;   /* quote text, quote bar, thematic break */
+    ID2D1SolidColorBrush *sel;     /* selection */
+    ID2D1SolidColorBrush *accent;  /* caret and list markers */
+    ID2D1SolidColorBrush *code_bg; /* code block background */
+    ID2D1SolidColorBrush *rule;    /* thematic break line */
+} xie_palette;
+
+void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt, const xie_palette *pal, float ox, float oy);
 
 void xie_ed_key(xie_editor *e, UINT vk, int ctrl, int shift);
 void xie_ed_char(xie_editor *e, WCHAR ch);
@@ -136,6 +165,10 @@ int xie_ed_sel_rects_for_view(xie_editor *e); /* test seam */
 /* Block table access (built lazily; safe to call at any time). */
 size_t xie_ed_block_count(xie_editor *e);
 const xie_block *xie_ed_block_at(xie_editor *e, size_t index); /* test seam */
+
+/* The text style a line is laid out in, resolved from the block it belongs to.
+ * Test seam: paint resolves the same way across the visible range. */
+int xie_ed_line_style(xie_editor *e, size_t index); /* test seam */
 
 /* Number of line layouts built since the last reset; used to prove that an
  * edit only re-lays out the block it touched. */
