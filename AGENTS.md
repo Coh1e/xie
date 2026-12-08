@@ -33,7 +33,8 @@ build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
 - 格式：`cmake --build build --target format` 按 `.clang-format` 重排所有 `.c/.h`；
   `check.ps1` 用 `--target format-check` 拒绝未格式化的文件（找不到 clang-format 时目标打印 skip）。
   CI 用 `pip install clang-format==23.1.1` 装同一版本。版本要和 `.clang-format` 匹配
-  （当前 23.1.1），可用 `$env:CLANG_FORMAT` 指定。
+  （当前 23.1.1），可用 `$env:CLANG_FORMAT` 指定。改配置或换版本时，先挑两三个代表文件
+  `--dry-run` 看清差异，再全量 `format`。
 - `--smoke` 无窗口自检；`--bench` 把分段耗时写到 `bench.txt`
 - `--shot out.png [--type <文本>] [--select <a>,<b>] [--scroll <dips>]` —— 把一帧渲染成 PNG。
   **看界面用这个，不要让人去截图**；带上状态参数就能核对选区、滚动、输入后的画面
