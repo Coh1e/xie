@@ -11,6 +11,7 @@
 #include <string.h>
 #include <wchar.h>
 #include <windowsx.h>
+#include <wincodec.h>
 
 #define XIE_CLASS_NAME L"XieMainWindow"
 #define XIE_TEXT_X 40.0f
@@ -641,15 +642,162 @@ int xie_smoke(void)
         if (ch <= 0.0f) rc = 4;
 
         xie_ed_set_text(&ed, "", 0);
-        xie_ed_char(&ed, (WCHAR)0x4E2D); /* 娑?*/
+        xie_ed_char(&ed, (WCHAR)0x4E2D);
         size_t len = 0;
         const char *text = xie_ed_text(&ed, &len);
         if (len != 3 || memcmp(text, "\xE4\xB8\xAD", 3) != 0) rc = 5;
 
+        /* Control codes are commands, never text (Backspace, Ctrl+A/C/V/X). */
+        xie_ed_set_text(&ed, "abc", 3);
+        xie_ed_char(&ed, 0x01);
+        xie_ed_char(&ed, 0x03);
+        xie_ed_char(&ed, 0x08);
+        xie_ed_char(&ed, 0x16);
+        xie_ed_char(&ed, 0x18);
+        xie_ed_char(&ed, 0x7F);
+        if (ed.buf.len != 3) rc = 6;
+
+        /* The line table covers the buffer contiguously. */
+        const char *three = "one\ntwo\nthree\n";
+        xie_ed_set_text(&ed, three, sizeof(three) - 1);
+        size_t expect = 0;
+        size_t nlines = xie_ed_line_count(&ed);
+        for (size_t i = 0; i < nlines; i++) {
+            size_t s = 0, l = 0;
+            xie_ed_line_span(&ed, i, &s, &l);
+            if (s != expect) { rc = 7; break; }
+            expect = s + l;
+            if (i + 1 < nlines) expect += 1;
+        }
+        if (expect != ed.buf.len) rc = 7;
+
+        /* A selection spanning many lines yields one rect per line. */
+        char many[512];
+        size_t used = 0;
+        for (int i = 0; i < 50; i++) {
+            memcpy(many + used, "line\n", 5);
+            used += 5;
+        }
+        xie_ed_set_text(&ed, many, used);
+        xie_ed_viewport(&ed, 800.0f, 2000.0f);
+        ed.anchor = 0;
+        ed.caret = ed.buf.len;
+        if (xie_ed_sel_rects_for_view(&ed) < 50) rc = 8;
         xie_ed_free(&ed);
         app_release_all();
     }
 
+    CoUninitialize();
+    return rc;
+}
+
+/* ---------------------------------------------------------------- snapshot */
+
+static int wic_save_png(IWICBitmap *bmp, const char *path)
+{
+    IWICImagingFactory *factory = NULL;
+    IWICStream *stream = NULL;
+    IWICBitmapEncoder *encoder = NULL;
+    IWICBitmapFrameEncode *frame = NULL;
+    int rc = 1;
+
+    if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+                                &IID_IWICImagingFactory, (void **)&factory))) {
+        return 1;
+    }
+
+    WCHAR wpath[512];
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 512) > 0 &&
+        SUCCEEDED(IWICImagingFactory_CreateStream(factory, &stream)) &&
+        SUCCEEDED(IWICStream_InitializeFromFilename(stream, wpath, GENERIC_WRITE)) &&
+        SUCCEEDED(IWICImagingFactory_CreateEncoder(factory, &GUID_ContainerFormatPng,
+                                                   NULL, &encoder)) &&
+        SUCCEEDED(IWICBitmapEncoder_Initialize(encoder, (IStream *)stream,
+                                               WICBitmapEncoderNoCache)) &&
+        SUCCEEDED(IWICBitmapEncoder_CreateNewFrame(encoder, &frame, NULL)) &&
+        SUCCEEDED(IWICBitmapFrameEncode_Initialize(frame, NULL)) &&
+        SUCCEEDED(IWICBitmapFrameEncode_WriteSource(frame, (IWICBitmapSource *)bmp, NULL)) &&
+        SUCCEEDED(IWICBitmapFrameEncode_Commit(frame)) &&
+        SUCCEEDED(IWICBitmapEncoder_Commit(encoder))) {
+        rc = 0;
+    }
+
+    if (frame) IWICBitmapFrameEncode_Release(frame);
+    if (encoder) IWICBitmapEncoder_Release(encoder);
+    if (stream) IWICStream_Release(stream);
+    if (factory) IWICImagingFactory_Release(factory);
+    return rc;
+}
+
+int xie_shot(const char *path)
+{
+    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) return 2;
+
+    g.dpi = 96;
+    g.scale = 1.0f;
+    if (FAILED(app_create_devices())) {
+        CoUninitialize();
+        return 2;
+    }
+
+    const UINT32 W = 900, H = 620;
+    int rc = 1;
+    IWICImagingFactory *wic = NULL;
+    IWICBitmap *bmp = NULL;
+    ID2D1RenderTarget *rt = NULL;
+
+    if (SUCCEEDED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+                                   &IID_IWICImagingFactory, (void **)&wic)) &&
+        SUCCEEDED(IWICImagingFactory_CreateBitmap(wic, W, H, &GUID_WICPixelFormat32bppPBGRA,
+                                                  WICBitmapCacheOnLoad, &bmp))) {
+        D2D1_RENDER_TARGET_PROPERTIES rtp;
+        rtp.type = D2D1_RENDER_TARGET_TYPE_DEFAULT;
+        rtp.pixelFormat.format = DXGI_FORMAT_UNKNOWN;
+        rtp.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+        rtp.dpiX = 96.0f;
+        rtp.dpiY = 96.0f;
+        rtp.usage = D2D1_RENDER_TARGET_USAGE_NONE;
+        rtp.minLevel = D2D1_FEATURE_LEVEL_DEFAULT;
+
+        if (SUCCEEDED(ID2D1Factory_CreateWicBitmapRenderTarget(g.d2d_factory, bmp, &rtp, &rt))) {
+            D2D1_COLOR_F c_text = {0.14f, 0.14f, 0.16f, 1.0f};
+            D2D1_COLOR_F c_sel = {0.72f, 0.82f, 0.96f, 1.0f};
+            D2D1_COLOR_F c_accent = {0.16f, 0.42f, 0.86f, 1.0f};
+            ID2D1SolidColorBrush *br_text = NULL, *br_sel = NULL, *br_accent = NULL;
+            ID2D1RenderTarget_CreateSolidColorBrush(rt, &c_text, NULL, &br_text);
+            ID2D1RenderTarget_CreateSolidColorBrush(rt, &c_sel, NULL, &br_sel);
+            ID2D1RenderTarget_CreateSolidColorBrush(rt, &c_accent, NULL, &br_accent);
+
+            xie_editor ed;
+            xie_ed_init(&ed, g.dw_factory, g.fmt_body);
+            xie_ed_set_text(&ed, kSample, sizeof(kSample) - 1);
+            xie_ed_viewport(&ed, (float)W - XIE_TEXT_X * 2.0f, (float)H - XIE_TEXT_Y * 2.0f);
+            ed.anchor = 0;      /* show a selection in the shot */
+            ed.caret = 40;
+            if (ed.caret > ed.buf.len) ed.caret = ed.buf.len;
+            ed.caret_on = 1;
+
+            ID2D1RenderTarget_BeginDraw(rt);
+            D2D1_COLOR_F bg = {0.98f, 0.98f, 0.97f, 1.0f};
+            ID2D1RenderTarget_Clear(rt, &bg);
+            xie_ed_paint(&ed, rt, br_text, br_sel, br_accent, XIE_TEXT_X, XIE_TEXT_Y);
+            ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
+
+            rc = wic_save_png(bmp, path);
+
+            xie_ed_free(&ed);
+            if (br_text) ID2D1SolidColorBrush_Release(br_text);
+            if (br_sel) ID2D1SolidColorBrush_Release(br_sel);
+            if (br_accent) ID2D1SolidColorBrush_Release(br_accent);
+        }
+    }
+
+    if (rt) ID2D1RenderTarget_Release(rt);
+    if (bmp) IWICBitmap_Release(bmp);
+    if (wic) IWICImagingFactory_Release(wic);
+
+    app_release_all();
     CoUninitialize();
     return rc;
 }

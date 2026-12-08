@@ -19,5 +19,5 @@ add_executable(xie WIN32
 target_include_directories(xie PRIVATE src)
 target_compile_definitions(xie PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(xie PRIVATE -Wall -Wextra)
-target_link_libraries(xie PRIVATE d2d1 dwrite imm32 ole32 uuid user32 gdi32 shell32)
+target_link_libraries(xie PRIVATE d2d1 dwrite imm32 ole32 uuid user32 gdi32 shell32 windowscodecs)
 target_link_options(xie PRIVATE -municode)

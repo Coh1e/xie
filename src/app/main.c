@@ -30,6 +30,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         return xie_bench();
     }
 
+    if (cmdline && wcsstr(cmdline, L"--shot") != NULL) {
+        PWSTR p = wcsstr(cmdline, L"--shot") + 6;
+        while (*p == L' ' || *p == L'\t') p++;
+        char path[512];
+        if (*p == 0) {
+            lstrcpyA(path, "shot.png");
+        } else if (WideCharToMultiByte(CP_UTF8, 0, p, -1, path, sizeof(path), NULL, NULL) <= 0) {
+            lstrcpyA(path, "shot.png");
+        }
+        return xie_shot(path);
+    }
+
     enable_per_monitor_v2();
     return xie_window_run(inst, show);
 }

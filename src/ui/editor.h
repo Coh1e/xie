@@ -91,6 +91,12 @@ void xie_ed_composition_point(xie_editor *e, UINT32 char_pos,
 /* Number of selection rects drawn by the last paint (F12 diagnostics). */
 int xie_ed_last_sel_rects(void);
 
+/* Test/diagnostic accessors: line table geometry and a headless count of the
+ * selection rects the current viewport would draw. */
+size_t xie_ed_line_count(const xie_editor *e);
+void xie_ed_line_span(const xie_editor *e, size_t index, size_t *start, size_t *len);
+int xie_ed_sel_rects_for_view(xie_editor *e);
+
 /* Headless invariants check; returns 0 on success. Used by --smoke. */
 int xie_ed_selftest(void);
 

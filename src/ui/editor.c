@@ -754,6 +754,80 @@ int xie_ed_last_sel_rects(void)
     return g_paint_sel_rects;
 }
 
+size_t xie_ed_line_count(const xie_editor *e)
+{
+    return e->nlines;
+}
+
+void xie_ed_line_span(const xie_editor *e, size_t index, size_t *start, size_t *len)
+{
+    if (index < e->nlines) {
+        *start = e->lines[index].start;
+        *len = e->lines[index].len;
+    } else {
+        *start = 0;
+        *len = 0;
+    }
+}
+
+/* Selection rects for one line; `rt` may be NULL to only count them. */
+static int ed_line_sel_rects(xie_editor *e, size_t i, size_t a, size_t b,
+                             float ox, float top,
+                             ID2D1RenderTarget *rt, ID2D1SolidColorBrush *sel)
+{
+    xie_line *l = &e->lines[i];
+    size_t line_end = l->start + l->len;
+    if (line_end <= a || l->start >= b) return 0;
+
+    size_t lo = a > l->start ? a : l->start;
+    size_t hi = b < line_end ? b : line_end;
+    if (hi <= lo) return 0;
+
+    IDWriteTextLayout *lay = paint_layout(e, i);
+    if (!lay) return 0;
+
+    UINT32 ua = (UINT32)u16_of_byte(e->buf.data + l->start, l->len, lo - l->start);
+    UINT32 ub = (UINT32)u16_of_byte(e->buf.data + l->start, l->len, hi - l->start);
+
+    DWRITE_HIT_TEST_METRICS rects[64];
+    UINT32 got = 0;
+    if (FAILED(IDWriteTextLayout_HitTestTextRange(lay, ua, ub - ua, ox, top,
+                                                  rects, 64, &got))) {
+        return 0;
+    }
+
+    if (rt) {
+        for (UINT32 k = 0; k < got; k++) {
+            D2D1_RECT_F r;
+            r.left = rects[k].left;
+            r.top = rects[k].top;
+            r.right = rects[k].left + rects[k].width;
+            r.bottom = rects[k].top + rects[k].height;
+            ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)sel);
+        }
+    }
+    return (int)got;
+}
+
+int xie_ed_sel_rects_for_view(xie_editor *e)
+{
+    size_t a = 0, b = 0;
+    sel_range(e, &a, &b);
+    if (b <= a || e->nlines == 0) return 0;
+
+    int first = (int)(e->scroll / e->line_h);
+    if (first < 0) first = 0;
+    int last = (int)((e->scroll + e->view_h) / e->line_h) + 1;
+    if (last > (int)e->nlines) last = (int)e->nlines;
+
+    int total = 0;
+    for (int i = first; i < last; i++) {
+        total += ed_line_sel_rects(e, (size_t)i, a, b, 0.0f,
+                                   (float)i * e->line_h, NULL, NULL);
+    }
+    return total;
+}
+
 void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
                   ID2D1SolidColorBrush *text,
                   ID2D1SolidColorBrush *sel,
@@ -776,31 +850,10 @@ void xie_ed_paint(xie_editor *e, ID2D1RenderTarget *rt,
         xie_line *l = &e->lines[i];
         float top = oy - e->scroll + (float)i * e->line_h;
         size_t line_end = l->start + l->len;
+        (void)line_end;
 
-        if (has_sel && line_end > a && l->start < b) {
-            size_t lo = a > l->start ? a : l->start;
-            size_t hi = b < line_end ? b : line_end;
-            if (hi > lo) {
-                IDWriteTextLayout *lay = paint_layout(e, (size_t)i);
-                if (lay) {
-                    UINT32 ua = (UINT32)u16_of_byte(e->buf.data + l->start, l->len, lo - l->start);
-                    UINT32 ub = (UINT32)u16_of_byte(e->buf.data + l->start, l->len, hi - l->start);
-                    DWRITE_HIT_TEST_METRICS rects[64];
-                    UINT32 got = 0;
-                    if (SUCCEEDED(IDWriteTextLayout_HitTestTextRange(lay, ua, ub - ua, ox, top,
-                                                                     rects, 64, &got))) {
-                        for (UINT32 k = 0; k < got; k++) {
-                            D2D1_RECT_F r;
-                            r.left = rects[k].left;
-                            r.top = rects[k].top;
-                            r.right = rects[k].left + rects[k].width;
-                            r.bottom = rects[k].top + rects[k].height;
-                            ID2D1RenderTarget_FillRectangle(rt, &r, (ID2D1Brush *)sel);
-                            g_paint_sel_rects++;
-                        }
-                    }
-                }
-            }
+        if (has_sel) {
+            g_paint_sel_rects += ed_line_sel_rects(e, (size_t)i, a, b, ox, top, rt, sel);
         }
 
         IDWriteTextLayout *lay = paint_layout(e, (size_t)i);

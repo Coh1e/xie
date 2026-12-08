@@ -19,6 +19,13 @@ build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
 
 窗口类行为只能人工验证，清单在 `test/manual-m1.md`。
 
+## 验证入口
+
+- `tools/check.ps1` —— 构建 + 自检；不带参数还会跑性能预算（`-Fast` 跳过 bench）
+- `--smoke` 无窗口自检；`--bench` 把分段耗时写到 `bench.txt`
+- `--shot out.png` —— 把一帧渲染成 PNG。**看界面用这个，不要让人去截图**
+- `F12` 打开调试覆盖层（dpi、光标坐标、选区矩形数、IME 锚点偏移）
+
 ## 硬约束
 
 - **只写 C**，不引入 C++ 翻译单元（ADR-0002）。第三方库只允许 C ABI 或 vendor 源码，当前只有 `md4c`（尚未接入）。

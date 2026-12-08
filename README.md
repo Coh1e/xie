@@ -21,6 +21,15 @@ PATH 是旧的（比如从更新前的终端启动的进程）就先刷新：
 $env:PATH = [Environment]::GetEnvironmentVariable('Path','User') + ';' + [Environment]::GetEnvironmentVariable('Path','Machine')
 ```
 
+## 检查
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\check.ps1   # 构建 + 自检 + 性能预算
+git config core.hooksPath .githooks                                   # 让 pre-commit 跑 -Fast
+```
+
+`--shot out.png` 会把一帧渲染成 PNG，便于不看屏幕就核对绘制结果。
+
 ## 运行
 
 ```powershell

@@ -5,3 +5,7 @@ build/
 _probe/*.exe
 
 bench.txt
+
+build-check/
+
+shot.png

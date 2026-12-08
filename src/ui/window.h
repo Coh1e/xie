@@ -12,4 +12,8 @@ int xie_smoke(void);
 /* Headless keystroke benchmark over growing document sizes; writes bench.txt. */
 int xie_bench(void);
 
+/* Headless render of one frame to a PNG, so an agent can inspect what the UI
+ * actually draws without a desktop. */
+int xie_shot(const char *path);
+
 #endif /* XIE_UI_WINDOW_H */

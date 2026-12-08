@@ -3,3 +3,4 @@
 *.h text
 *.md text
 CMakeLists.txt text
+.githooks/* text eol=lf
