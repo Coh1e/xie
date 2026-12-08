@@ -1550,6 +1550,58 @@ static int xie_smoke_window_keys(void)
     return rc;
 }
 
+/* Slice 1 of soft wrap (ADR-0010): measure visual lines without changing what
+ * the renderer does. A short line is proven by the fit bound; a 2000-char line
+ * uses the wrap format; the Fenwick index maps visual lines back to logical
+ * lines and survives a width change and an undo. */
+static int xie_smoke_wrap_model(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    int rc = 0;
+    const size_t long_len = 2000;
+    const size_t text_len = 6 + long_len + 1 + 5; /* "short\n" + long + "\nshort" */
+    char *text = (char *)malloc(text_len);
+    if (!text) return 1;
+    memcpy(text, "short\n", 6);
+    memset(text + 6, 'a', long_len);
+    text[6 + long_len] = '\n';
+    memcpy(text + 7 + long_len, "short", 5);
+
+    xie_editor ed;
+    xie_ed_init(&ed, dw, fmt);
+    xie_ed_set_text(&ed, text, text_len);
+    free(text);
+    xie_ed_viewport(&ed, 200.0f, 600.0f);
+
+    int n1 = xie_ed_visual_measure(&ed, 1);
+    if (n1 <= 1) rc = 2; /* 2000 chars at 200 DIPs must wrap */
+    if (xie_ed_visual_measure(&ed, 0) != 1) rc = 3;
+    if (xie_ed_visual_measure(&ed, 2) != 1) rc = 4;
+    if (xie_ed_visual_before(&ed, 2) != 1 + n1) rc = 5;
+    if (xie_ed_visual_line_of(&ed, 1 + n1) != 2) rc = 6;
+    if (xie_ed_visual_line_of(&ed, n1) != 1) rc = 7;
+
+    /* Narrower viewport: re-wrap, and the caret is still the same byte. */
+    ed.caret = ed.anchor = 6 + long_len;
+    size_t caret = ed.caret;
+    xie_ed_viewport(&ed, 100.0f, 600.0f);
+    int n2 = xie_ed_visual_measure(&ed, 1);
+    if (n2 < n1) rc = 8;
+    if (ed.caret != caret) rc = 9;
+    if (xie_ed_visual_before(&ed, 2) != 1 + n2) rc = 10;
+
+    /* An edit invalidates the line's count; undo restores text and count. */
+    xie_ed_char(&ed, L'b');
+    if (xie_ed_visual_measure(&ed, 1) <= 0) rc = 11;
+    if (!xie_ed_undo(&ed)) rc = 12;
+    int n3 = xie_ed_visual_measure(&ed, 1);
+    if (n3 != n2) rc = 13;
+    if (xie_ed_visual_before(&ed, 2) != 1 + n3) rc = 14;
+
+    xie_ed_free(&ed);
+    if (rc) printf("wrap-model smoke: check %d failed\n", rc);
+    return rc;
+}
+
 /* Editor-level manual-checklist items that do not need a window: click maps to
  * a text position, the movement keys move the caret, Shift extends the
  * selection, a typed character replaces a selection, Backspace/Delete remove
@@ -1745,6 +1797,9 @@ int xie_smoke(void)
 
         /* Clipboard round-trip; restores the previous clipboard text. */
         if (rc == 0 && xie_smoke_clipboard(g.dw_factory, g.fmt_body) != 0) rc = 16;
+
+        /* Soft-wrap model (ADR-0010 slice 1): visual counts, index, resize. */
+        if (rc == 0 && xie_smoke_wrap_model(g.dw_factory, g.fmt_body) != 0) rc = 18;
 
         xie_ed_free(&ed);
         app_release_all();

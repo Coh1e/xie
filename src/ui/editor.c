@@ -141,6 +141,8 @@ static void line_free(xie_line *l)
     free(l->w);
     l->w = NULL;
     l->wlen = 0;
+    l->nvis = 0;
+    l->nvis_est = 0;
 }
 
 static int lines_reserve(xie_editor *e, size_t need)
@@ -189,6 +191,7 @@ static void ed_reindex(xie_editor *e)
     for (size_t k = idx; k < e->nlines; k++) line_free(&e->lines[k]);
     e->nlines = idx;
     e->blocks_stale = 1;
+    e->vis_stale = 1;
 }
 
 static size_t ed_line_of(const xie_editor *e, size_t byte)
@@ -218,6 +221,160 @@ static const WCHAR *line_text(xie_editor *e, size_t i, UINT32 *out_len)
     }
     *out_len = l->wlen;
     return l->w;
+}
+
+/* ------------------------------------------------------------ visual lines */
+
+/* Maximum advance per UTF-16 unit assumed without measuring. 1.25 em is a
+ * conservative bound for the body font; a line under it cannot wrap. */
+static float ed_max_advance(const xie_editor *e)
+{
+    return e->line_h * 0.8f;
+}
+
+static size_t ed_u16_len(const xie_editor *e, const xie_line *l)
+{
+    return u16_of_byte(e->buf.data + l->start, l->len, l->len);
+}
+
+static int ed_fits_one_line(const xie_editor *e, const xie_line *l)
+{
+    return (float)ed_u16_len(e, l) * ed_max_advance(e) <= e->layout_width;
+}
+
+/* Estimate for the visual index before a long line is measured. It only drives
+ * scroll height, never hit testing, so a rough class width is enough. */
+static int ed_estimate_wraps(const xie_editor *e, const xie_line *l)
+{
+    float width = 0.0f;
+    const unsigned char *p = (const unsigned char *)e->buf.data + l->start;
+    for (size_t i = 0; i < l->len;) {
+        if (p[i] < 0x80) {
+            width += 7.0f;
+            i += 1;
+        } else {
+            width += 15.0f;
+            i += (p[i] & 0xE0) == 0xC0 ? 2 : (p[i] & 0xF0) == 0xE0 ? 3 : 4;
+        }
+    }
+    if (e->layout_width <= 0.0f) return 1;
+    int n = (int)(width / e->layout_width) + 1;
+    return n < 1 ? 1 : n;
+}
+
+static int ed_visual_value(xie_editor *e, size_t i)
+{
+    xie_line *l = &e->lines[i];
+    if (l->nvis > 0) return l->nvis;
+    if (l->nvis_est <= 0) l->nvis_est = ed_estimate_wraps(e, l);
+    return l->nvis_est;
+}
+
+static void ed_vis_add(xie_editor *e, size_t i, int delta)
+{
+    for (size_t k = i + 1; k < e->vis_cap; k += k & (~k + 1)) e->vis_tree[k] += delta;
+}
+
+static int ed_vis_prefix(xie_editor *e, size_t count)
+{
+    int sum = 0;
+    for (size_t k = count; k > 0; k -= k & (~k + 1)) sum += e->vis_tree[k];
+    return sum;
+}
+
+static void ed_vis_ensure(xie_editor *e)
+{
+    size_t need = e->nlines + 1;
+    if (!e->vis_tree || e->vis_cap < need) {
+        free(e->vis_tree);
+        e->vis_tree = (int *)calloc(need, sizeof(int));
+        e->vis_cap = e->vis_tree ? need : 0;
+        e->vis_stale = 1;
+    }
+    if (!e->vis_tree) return;
+
+    if (e->vis_stale) {
+        memset(e->vis_tree, 0, e->vis_cap * sizeof(int));
+        for (size_t i = 0; i < e->nlines; i++) ed_vis_add(e, i, ed_visual_value(e, i));
+        e->vis_stale = 0;
+    }
+}
+
+static void ed_vis_set(xie_editor *e, size_t i, int nvis)
+{
+    int old = ed_visual_value(e, i);
+    e->lines[i].nvis = nvis;
+    e->lines[i].nvis_est = nvis;
+    if (e->vis_tree && !e->vis_stale) ed_vis_add(e, i, nvis - old);
+}
+
+/* Measure one line: the fit bound proves short lines without a layout; longer
+ * lines get a wrap-enabled layout and DWrite's line count. Returns nvis, or 0
+ * when nothing could be measured. */
+static int ed_measure_wraps(xie_editor *e, size_t i)
+{
+    xie_line *l = &e->lines[i];
+    if (l->nvis > 0) return l->nvis;
+
+    if (ed_fits_one_line(e, l)) {
+        ed_vis_set(e, i, 1);
+        return 1;
+    }
+    if (!e->fmt_wrap || !e->dw) {
+        ed_visual_value(e, i);
+        return 0;
+    }
+
+    UINT32 n = 0;
+    const WCHAR *w = line_text(e, i, &n);
+    if (!w) return 0;
+
+    float height = e->line_h * ((float)n + 1.0f);
+    IDWriteTextLayout *lay = NULL;
+    if (FAILED(IDWriteFactory_CreateTextLayout(e->dw, w, n, e->fmt_wrap, e->layout_width, height,
+                                               &lay)) ||
+        !lay) {
+        return 0;
+    }
+
+    UINT32 count = 0;
+    IDWriteTextLayout_GetLineMetrics(lay, NULL, 0, &count);
+    IDWriteTextLayout_Release(lay);
+    if (count == 0) count = 1;
+
+    ed_vis_set(e, i, (int)count);
+    return (int)count;
+}
+
+int xie_ed_visual_measure(xie_editor *e, size_t index)
+{
+    if (index >= e->nlines) return 0;
+    return ed_measure_wraps(e, index);
+}
+
+int xie_ed_visual_before(xie_editor *e, size_t index)
+{
+    if (index > e->nlines) index = e->nlines;
+    ed_vis_ensure(e);
+    if (!e->vis_tree) return 0;
+    return ed_vis_prefix(e, index);
+}
+
+size_t xie_ed_visual_line_of(xie_editor *e, int vline)
+{
+    if (vline < 0) vline = 0;
+    ed_vis_ensure(e);
+    if (!e->vis_tree || e->nlines == 0) return 0;
+
+    size_t lo = 0, hi = e->nlines;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (ed_vis_prefix(e, mid + 1) > vline)
+            hi = mid;
+        else
+            lo = mid + 1;
+    }
+    return lo < e->nlines ? lo : e->nlines - 1;
 }
 
 static IDWriteTextLayout *line_layout(xie_editor *e, size_t i)
@@ -273,6 +430,42 @@ static IDWriteTextLayout *paint_layout(xie_editor *e, size_t i)
     return line_layout(e, i);
 }
 
+/* A wrap-enabled copy of the body format, built from its public properties, so
+ * visual-line measurement never toggles the format the renderer uses. */
+static IDWriteTextFormat *ed_make_wrap_format(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    if (!dw || !fmt) return NULL;
+
+    WCHAR family[128] = L"";
+    UINT32 flen = IDWriteTextFormat_GetFontFamilyNameLength(fmt);
+    if (flen == 0 || flen >= 128 || FAILED(IDWriteTextFormat_GetFontFamilyName(fmt, family, 128))) {
+        return NULL;
+    }
+
+    WCHAR locale[64] = L"";
+    UINT32 llen = IDWriteTextFormat_GetLocaleNameLength(fmt);
+    if (llen == 0 || llen >= 64 || FAILED(IDWriteTextFormat_GetLocaleName(fmt, locale, 64))) {
+        llen = 0;
+    }
+
+    IDWriteTextFormat *wrap = NULL;
+    if (FAILED(IDWriteFactory_CreateTextFormat(
+            dw, family, NULL, IDWriteTextFormat_GetFontWeight(fmt),
+            IDWriteTextFormat_GetFontStyle(fmt), IDWriteTextFormat_GetFontStretch(fmt),
+            IDWriteTextFormat_GetFontSize(fmt), llen ? locale : NULL, &wrap))) {
+        return NULL;
+    }
+
+    IDWriteTextFormat_SetWordWrapping(wrap, DWRITE_WORD_WRAPPING_WRAP);
+
+    DWRITE_LINE_SPACING_METHOD method;
+    float spacing = 0.0f, baseline = 0.0f;
+    if (SUCCEEDED(IDWriteTextFormat_GetLineSpacing(fmt, &method, &spacing, &baseline))) {
+        IDWriteTextFormat_SetLineSpacing(wrap, method, spacing, baseline);
+    }
+    return wrap;
+}
+
 /* ------------------------------------------------------------------- setup */
 
 void xie_ed_init(xie_editor *e, IDWriteFactory *dw, IDWriteTextFormat *fmt)
@@ -283,6 +476,7 @@ void xie_ed_init(xie_editor *e, IDWriteFactory *dw, IDWriteTextFormat *fmt)
     xie_undo_init(&e->undo);
     e->dw = dw;
     e->fmt = fmt;
+    e->fmt_wrap = ed_make_wrap_format(dw, fmt);
     e->caret_on = 1;
     e->layout_width = 800.0f;
     e->view_w = 800.0f;
@@ -320,6 +514,13 @@ void xie_ed_free(xie_editor *e)
         IDWriteTextLayout_Release(e->comp_lay);
         e->comp_lay = NULL;
     }
+    if (e->fmt_wrap) {
+        IDWriteTextFormat_Release(e->fmt_wrap);
+        e->fmt_wrap = NULL;
+    }
+    free(e->vis_tree);
+    e->vis_tree = NULL;
+    e->vis_cap = 0;
     xie_blocks_free(&e->blocks);
     xie_undo_free(&e->undo);
     xie_buf_free(&e->buf);
@@ -348,6 +549,17 @@ void xie_ed_viewport(xie_editor *e, float w, float h)
 {
     e->view_w = w;
     e->view_h = h;
+
+    /* The wrap width changed: every measured visual-line count is for the old
+     * width. The caret stays a byte offset; only layout geometry is redone. */
+    if (w > 0.0f && w != e->layout_width) {
+        e->layout_width = w;
+        for (size_t i = 0; i < e->nlines; i++) {
+            e->lines[i].nvis = 0;
+            e->lines[i].nvis_est = 0;
+        }
+        e->vis_stale = 1;
+    }
 }
 
 /* ------------------------------------------------------------------- caret */

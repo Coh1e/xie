@@ -25,6 +25,8 @@ typedef struct {
     WCHAR *w;      /* UTF-16 mirror, built on demand */
     UINT32 wlen;
     IDWriteTextLayout *lay;
+    int nvis;     /* visual lines once measured; 0 = not measured yet */
+    int nvis_est; /* estimate used by the visual index until measured */
 } xie_line;
 
 typedef struct {
@@ -47,7 +49,12 @@ typedef struct {
     float layout_width;
 
     IDWriteTextFormat *fmt;
+    IDWriteTextFormat *fmt_wrap; /* wrap-enabled copy of fmt: visual-line measurement */
     IDWriteFactory *dw;
+
+    int *vis_tree;  /* Fenwick tree of per-line visual counts (ADR-0010) */
+    size_t vis_cap; /* elements in vis_tree, including the 0 slot */
+    int vis_stale;  /* rebuild vis_tree on the next query */
 
     float scroll;
     float view_w;
@@ -134,6 +141,13 @@ const xie_block *xie_ed_block_at(xie_editor *e, size_t index); /* test seam */
  * edit only re-lays out the block it touched. */
 size_t xie_ed_lines_rebuilt(const xie_editor *e); /* test seam */
 void xie_ed_reset_lines_rebuilt(xie_editor *e);   /* test seam */
+
+/* Wrap model seams (ADR-0010 slice 1): measure one line's visual-line count,
+ * how many visual lines precede a logical line, and which logical line owns a
+ * visual line. */
+int xie_ed_visual_measure(xie_editor *e, size_t index); /* test seam */
+int xie_ed_visual_before(xie_editor *e, size_t index);  /* test seam */
+size_t xie_ed_visual_line_of(xie_editor *e, int vline); /* test seam */
 
 /* Build everything the next paint needs for the current viewport: the block
  * table and a text layout for each visible line. Returns how many line layouts
