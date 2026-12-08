@@ -38,6 +38,36 @@ add_executable(test_core
 target_include_directories(test_core PRIVATE src)
 target_compile_options(test_core PRIVATE -Wall -Wextra)
 
+# CTest entries for the two headless checks. `ctest --test-dir build` is the CMake
+# way to run them; check.ps1 drives that.
+enable_testing()
+add_test(NAME core COMMAND test_core)
+add_test(NAME smoke COMMAND xie --smoke)
+
+# --- checks used by the commit gate -----------------------------------------
+# UTF-8: a text file written back with the ANSI code page is invalid UTF-8, and
+# an editor that replaces bad bytes hides the damage (ticket #2). The walker
+# skips .git and build* directories plus binary file extensions.
+add_executable(check_utf8 EXCLUDE_FROM_ALL tools/check_utf8.c)
+target_compile_options(check_utf8 PRIVATE -Wall -Wextra)
+add_custom_target(utf8-check
+  COMMAND check_utf8 "${CMAKE_CURRENT_SOURCE_DIR}"
+  DEPENDS check_utf8
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  COMMENT "checking every text file is UTF-8"
+  VERBATIM)
+
+# Dead API: a declared xie_* function with no caller in src/ was built but never
+# wired up (ticket #3).
+add_executable(check_dead_api EXCLUDE_FROM_ALL tools/check_dead_api.c)
+target_compile_options(check_dead_api PRIVATE -Wall -Wextra)
+add_custom_target(dead-api-check
+  COMMAND check_dead_api "${CMAKE_CURRENT_SOURCE_DIR}"
+  DEPENDS check_dead_api
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  COMMENT "checking every declared xie_* function has a caller"
+  VERBATIM)
+
 # Tooling targets. New tooling lives here, not in more scripts: the command is
 # `cmake --build build --target <name>`. check.ps1 / commit.ps1 are the
 # pre-existing orchestration and call these targets.
@@ -47,13 +77,15 @@ target_compile_options(test_core PRIVATE -Wall -Wextra)
 #
 # clang-format resolution: $ENV{CLANG_FORMAT}, PATH, the copy bundled with
 # VS Code's C/C++ extension, then an LLVM install. The version matters: two
-# major versions can disagree about unchanged files, so the CI runner (whose
-# version is not pinned) skips this target and the pre-commit gate enforces it.
+# major versions can disagree about unchanged files, so CI installs the same
+# pinned 23.1.1 (see .github/workflows/check.yml).
 file(GLOB_RECURSE XIE_FORMAT_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/test/*.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/_probe/*.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/tools/*.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/tools/*.h"
 )
 
 if(DEFINED ENV{CLANG_FORMAT} AND EXISTS "$ENV{CLANG_FORMAT}")

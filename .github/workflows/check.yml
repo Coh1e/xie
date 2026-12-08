@@ -18,6 +18,12 @@ jobs:
             mingw-w64-ucrt-x86_64-make
           path-type: inherit
 
+      - name: clang-format
+        shell: pwsh
+        # Pin the exact version the sources were formatted with; a different
+        # major version disagrees about unchanged files and would red the gate.
+        run: pip install "clang-format==23.1.1"
+
       - name: Check
         shell: pwsh
         run: ./tools/check.ps1
