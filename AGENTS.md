@@ -33,7 +33,7 @@ build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
 - 格式：`cmake --build build --target format` 按 `.clang-format` 重排所有 `.c/.h`；
   `check.ps1` 用 `--target format-check` 拒绝未格式化的文件（找不到 clang-format 时目标打印 skip；
   CI 跳过，因为 runner 的版本不固定）。版本要和 `.clang-format` 匹配（当前 23.1.1），
-  可用 `$env:CLANG_FORMAT` 指定。新工具加 CMake target，不再加 `.ps1` 脚本。
+  可用 `$env:CLANG_FORMAT` 指定。
 - `--smoke` 无窗口自检；`--bench` 把分段耗时写到 `bench.txt`
 - `--shot out.png [--type <文本>] [--select <a>,<b>] [--scroll <dips>]` —— 把一帧渲染成 PNG。
   **看界面用这个，不要让人去截图**；带上状态参数就能核对选区、滚动、输入后的画面
@@ -42,6 +42,8 @@ build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
 ## 硬约束
 
 - **只写 C**，不引入 C++ 翻译单元（ADR-0002）。第三方库只允许 C ABI 或 vendor 源码，当前只有 `md4c`（尚未接入）。
+- **工具走 CMake target**（`cmake --build build --target <name>`），不新增 `.ps1` 脚本；
+  `tools/check.ps1` 与 `commit.ps1` 是既有编排，不再往里加检查逻辑。
 - `src/core/` **不得 include `windows.h`** 或任何 COM 头（ADR-0003）。
 - 渲染是**按需重绘**，不要加常驻帧循环（ADR-0001）。
 
