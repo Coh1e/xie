@@ -81,8 +81,13 @@ function Test-DeadApi {
     $dead = @()
     foreach ($name in $declared.Keys) {
         if ($declared[$name]) { continue }
-        # A definition sits at column 0; a call site is indented.
-        $pattern = "(?m)^\s+.*\b$([regex]::Escape($name))\s*\("
+        # A definition sits at column 0; a call site is indented. Horizontal
+        # whitespace only ([ ^\S\r\n], i.e. space or tab): \s also matches a
+        # newline, so with \s the pattern reached back through the end of the
+        # previous line and counted the column-0 definition itself as an
+        # indented call. That made every declaration look used, and this whole
+        # check never fired.
+        $pattern = "(?m)^[ \x09]+.*\b$([regex]::Escape($name))\s*\("
         $used = $false
         foreach ($src in $sources) {
             if ([regex]::IsMatch($src, $pattern)) { $used = $true; break }

@@ -1,6 +1,10 @@
 #!/bin/sh
 # Fast gate: build + headless self-check.
 # Install once with:  git config core.hooksPath .githooks
+#
+# Runs on every commit. If this hook cannot start (it is a sh script, and some
+# confined processes cannot launch sh), git refuses the commit and prints the
+# reason: see tools/commit.ps1 for a path that runs the same gate without sh.
 root="$(git rev-parse --show-toplevel)"
 
 if command -v pwsh >/dev/null 2>&1; then

@@ -9,7 +9,9 @@ Windows 原生 Markdown 编辑器：纯 C11 + Win32 + Direct2D/DirectWrite，自
 ## 构建与验证
 
 要求 `gcc` / `mingw32-make` / `cmake` 在 PATH 上（Scoop 的 `mingw-winlibs` 会把它们加进用户 PATH）。
-传给 agent 的 shell 如果 PATH 是旧的，先重新读一次用户 PATH，别在 CMake 里写死编译器路径。
+`tools/check.ps1` 自己会从注册表重读 PATH（第 16 行），所以**跑它不需要你先刷新**。
+只有直接调 `cmake` / `gcc` 且报 "command not found" 时，才在这次命令前加一次刷新；
+不要每条命令都加。别在 CMake 里写死编译器路径。
 
 ```powershell
 cmake --preset default
@@ -22,6 +24,9 @@ build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
 ## 验证入口
 
 - `tools/check.ps1` —— 构建 + 自检 + 死 API 检查；不带参数还会跑性能预算（`-Fast` 跳过 bench）
+- `tools/commit.ps1 -Message "..."` —— 跑 `check.ps1 -Fast`，通过才提交。
+  pre-commit 钩子是 `sh` 脚本，沙箱里 `sh` 起不来（`Win32 error 5`），git 会直接拒绝提交；
+  用这个脚本走同一条检查，别用 `git -c core.hooksPath=` 绕（那才是真的跳过检查）
 - `--smoke` 无窗口自检；`--bench` 把分段耗时写到 `bench.txt`
 - `--shot out.png [--type <文本>] [--select <a>,<b>] [--scroll <dips>]` —— 把一帧渲染成 PNG。
   **看界面用这个，不要让人去截图**；带上状态参数就能核对选区、滚动、输入后的画面

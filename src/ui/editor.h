@@ -127,10 +127,12 @@ void xie_ed_reset_lines_rebuilt(xie_editor *e);            /* test seam */
  * paint does the same work lazily when the project asks. Test seam. */
 size_t xie_ed_prepare_view(xie_editor *e);
 
-/* Headless invariants check; returns 0 on success. Used by --smoke. */
+/* Headless invariants check; returns 0 on success. Used by --smoke.
+ * test seam: called only from the harness, which the dead-api check strips. */
 int xie_ed_selftest(void);
 
-/* Writes a per-stage performance breakdown to bench.txt (used by --bench). */
+/* Writes a per-stage performance breakdown to bench.txt (used by --bench).
+ * test seam: called only from the harness, which the dead-api check strips. */
 void xie_ed_bench(IDWriteFactory *dw, IDWriteTextFormat *fmt);
 
 #endif /* XIE_UI_EDITOR_H */
