@@ -118,10 +118,33 @@ static void ensure_parent(const wchar_t *path)
     if (dir[0]) CreateDirectoryW(dir, NULL);
 }
 
+/* The profile API writes ANSI when it has to create the file, which silently
+ * destroys non-ASCII paths on an English-locale machine (CI caught exactly
+ * that). Create a UTF-16LE BOM first; the API then writes and reads Unicode.
+ * An existing ANSI file is left alone: its values are already readable, and
+ * silently rewriting it is worse than the missing characters. */
+static int ensure_unicode_file(const wchar_t *path)
+{
+    HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+
+    LARGE_INTEGER size;
+    int ok = GetFileSizeEx(h, &size) != 0;
+    if (ok && size.QuadPart == 0) {
+        static const BYTE bom[2] = {0xFF, 0xFE}; /* UTF-16LE */
+        DWORD put = 0;
+        ok = WriteFile(h, bom, 2, &put, NULL) && put == 2;
+    }
+    CloseHandle(h);
+    return ok ? 0 : -1;
+}
+
 int xie_settings_save(const xie_settings *settings, const wchar_t *path)
 {
     if (!settings || !path) return -1;
     ensure_parent(path);
+    if (ensure_unicode_file(path) != 0) return -1;
 
     if (!WritePrivateProfileStringW(L"vault", L"root", settings->root ? settings->root : L"",
                                     path)) {

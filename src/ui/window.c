@@ -1537,6 +1537,19 @@ static int xie_smoke_settings(void)
     if (xie_settings_add_collapsed(&a, L"\u4E2D\u6587\\\u76EE\u5F55") != 0) rc = 6;
     if (xie_settings_save(&a, path) != 0) rc = 7;
 
+    /* The file starts with a UTF-16LE BOM so the profile API stays Unicode on
+     * every locale; without it Chinese paths turn into '?' on CI. */
+    {
+        char *bytes = NULL;
+        size_t len = 0;
+        DWORD err = 0;
+        if (xie_sys_read(path, &bytes, &len, &err) != 0 || len < 2 ||
+            (unsigned char)bytes[0] != 0xFF || (unsigned char)bytes[1] != 0xFE) {
+            rc = 23;
+        }
+        free(bytes);
+    }
+
     /* The real default path is derivable and ends in the documented file. */
     WCHAR def[XIE_PATH_MAX];
     if (xie_settings_default_path(def, XIE_PATH_MAX) != 0) {
