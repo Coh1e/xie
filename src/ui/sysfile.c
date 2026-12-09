@@ -7,6 +7,7 @@
 #include <objbase.h>
 #include <objidl.h>
 #include <commdlg.h>
+#include <shellapi.h>
 
 #include "sysfile.h"
 
@@ -50,6 +51,65 @@ int xie_sys_save_dialog(HWND owner, WCHAR *path, size_t cap)
         OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
     path[0] = 0;
     return GetSaveFileNameW(&ofn) ? 1 : 0;
+}
+
+/* The shell folder picker lives in shlobj.h, whose mingw declarations only
+ * compile in a special COM include order (ADR-0001). Declaring the two flat
+ * entry points we use is smaller than importing that trap into every TU. */
+typedef void *XIE_PIDLIST;
+
+typedef struct {
+    HWND hwndOwner;
+    void *pidlRoot;
+    LPWSTR pszDisplayName;
+    LPCWSTR lpszTitle;
+    UINT ulFlags;
+    void *lpfn;
+    LPARAM lParam;
+    int iImage;
+} XIE_BROWSEINFOW;
+
+extern XIE_PIDLIST WINAPI SHBrowseForFolderW(XIE_BROWSEINFOW *bi);
+extern BOOL WINAPI SHGetPathFromIDListW(XIE_PIDLIST pidl, LPWSTR path);
+
+int xie_sys_pick_folder(HWND owner, WCHAR *path, size_t cap)
+{
+    if (!path || cap == 0) return 0;
+    path[0] = 0;
+
+    WCHAR display[MAX_PATH];
+    XIE_BROWSEINFOW bi;
+    ZeroMemory(&bi, sizeof(bi));
+    bi.hwndOwner = owner;
+    bi.pszDisplayName = display;
+    bi.lpszTitle = L"\x9009\x62E9\x7B14\x8BB0\x6839"; /* 选择笔记根 */
+    bi.ulFlags =
+        0x00000001 | 0x00000010 | 0x00000040; /* RETURNONLYFSDIRS | EDITBOX | NEWDIALOGSTYLE */
+
+    XIE_PIDLIST pidl = SHBrowseForFolderW(&bi);
+    if (!pidl) return 0;
+
+    BOOL ok = SHGetPathFromIDListW(pidl, path);
+    CoTaskMemFree(pidl);
+    if (!ok) path[0] = 0;
+    return ok ? 1 : 0;
+}
+
+int xie_sys_show_in_explorer(const WCHAR *path, int is_dir)
+{
+    if (!path || !*path) return -1;
+    WCHAR args[XIE_PATH_MAX + 32];
+    int n;
+    if (is_dir) {
+        n = _snwprintf(args, XIE_PATH_MAX + 32, L"\"%ls\"", path);
+    } else {
+        n = _snwprintf(args, XIE_PATH_MAX + 32, L"/select,\"%ls\"", path);
+    }
+    args[XIE_PATH_MAX + 31] = 0;
+    if (n <= 0 || (size_t)n >= XIE_PATH_MAX + 32) return -1;
+
+    HINSTANCE r = ShellExecuteW(NULL, L"open", L"explorer.exe", args, NULL, SW_SHOWNORMAL);
+    return ((INT_PTR)r > 32) ? 0 : -1;
 }
 
 int xie_sys_read(const WCHAR *path, char **bytes, size_t *len, DWORD *err)

@@ -20,6 +20,7 @@ typedef struct {
     const char *text;    /* UTF-8 document text to use instead of the sample, NULL = sample */
     const char *type;    /* UTF-8 text to type at the caret */
     const char *compose; /* UTF-8 composition to leave active at the caret, NULL = none */
+    const char *vault;   /* UTF-8 vault root to show in the sidebar, NULL = empty tree */
     long sel_a;          /* selection anchor in bytes, -1 = leave default */
     long sel_b;          /* selection caret in bytes, -1 = leave default */
     float scroll;        /* scroll offset in DIPs, < 0 = leave default */

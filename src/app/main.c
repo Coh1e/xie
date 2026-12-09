@@ -70,6 +70,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         static char typed[512];
         static char compose[256];
         static char file[512];
+        static char vault[512];
         static xie_shot_ops ops;
         ops.sel_a = -1;
         ops.sel_b = -1;
@@ -79,6 +80,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         ops.text = NULL;
         ops.type = NULL;
         ops.compose = NULL;
+        ops.vault = NULL;
 
         while (*p) {
             while (*p == L' ' || *p == L'\t') p++;
@@ -88,6 +90,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
                 p += 6;
                 take_value(&p, file, sizeof(file));
                 ops.file = file;
+            } else if (wcsncmp(p, L"--vault", 7) == 0) {
+                p += 7;
+                take_value(&p, vault, sizeof(vault));
+                ops.vault = vault;
             } else if (wcsncmp(p, L"--text", 6) == 0) {
                 p += 6;
                 take_value(&p, text, sizeof(text));

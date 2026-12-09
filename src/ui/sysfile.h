@@ -20,6 +20,13 @@ int xie_sys_open_dialog(HWND owner, WCHAR *path, size_t cap);
 /* "Save as" dialog. Returns 1 with *path, 0 on cancel. */
 int xie_sys_save_dialog(HWND owner, WCHAR *path, size_t cap);
 
+/* Folder picker for the vault root (first launch and "choose root"). Returns 1
+ * with *path, 0 on cancel. */
+int xie_sys_pick_folder(HWND owner, WCHAR *path, size_t cap);
+
+/* Explorer's "open folder" / "select this file". Returns 0 on success. */
+int xie_sys_show_in_explorer(const WCHAR *path, int is_dir);
+
 /* Read a whole file. On success *bytes is malloc'd (NUL-terminated for
  * convenience, *len excludes it) and the caller frees it. Returns 0 on
  * success, -1 on failure; `*err` is the Win32 error code the message box

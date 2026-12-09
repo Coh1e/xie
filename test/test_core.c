@@ -6,6 +6,7 @@
 #include "core/document.h"
 #include "core/fileio.h"
 #include "core/undo.h"
+#include "core/vault.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -688,6 +689,219 @@ static void test_parse_budget(void)
 
     xie_blocks_free(&b);
     free(big);
+}
+
+/* ------------------------------------------------------------ vault */
+
+static void vault_add(xie_vault_paths *paths, const wchar_t *rel)
+{
+    CHECK(xie_vault_paths_add(paths, rel) == 0, "add vault path");
+}
+
+static int vault_row_is(const xie_vault *v, size_t i, const wchar_t *rel, int depth, int is_dir)
+{
+    const xie_vault_row *row = xie_vault_row_at(v, i);
+    return row && row->rel && wcscmp(row->rel, rel) == 0 && row->depth == depth &&
+           row->is_dir == is_dir;
+}
+
+static int vault_row_index(const xie_vault *v, const wchar_t *rel)
+{
+    for (size_t i = 0; i < xie_vault_row_count(v); i++) {
+        const xie_vault_row *row = xie_vault_row_at(v, i);
+        if (row && wcscmp(row->rel, rel) == 0) return (int)i;
+    }
+    return -1;
+}
+
+static void test_vault_names(void)
+{
+    CHECK(xie_vault_is_markdown(L"README.md"), "md extension");
+    CHECK(xie_vault_is_markdown(L"a.MD"), "md extension is case insensitive");
+    CHECK(xie_vault_is_markdown(L"a.Md"), "mixed-case md extension");
+    CHECK(!xie_vault_is_markdown(L"a.md.txt"), "md in the middle is not the extension");
+    CHECK(!xie_vault_is_markdown(L"a.markdown"), "markdown is not md");
+    CHECK(!xie_vault_is_markdown(L".md"), "a bare .md has no stem");
+    CHECK(!xie_vault_is_markdown(L"md"), "md without a dot is not an extension");
+    CHECK(!xie_vault_is_markdown(L"a.md "), "a trailing space is part of the name");
+    CHECK(!xie_vault_is_markdown(L"a.md\\"), "a directory separator is not a name");
+}
+
+static void test_vault_allowed(void)
+{
+    CHECK(xie_vault_path_allowed(L"a.md"), "root file is allowed");
+    CHECK(xie_vault_path_allowed(L"dir\\a.md"), "one directory is allowed");
+    CHECK(xie_vault_path_allowed(L"dir\\sub\\a.md"), "nested directories are allowed");
+    CHECK(xie_vault_path_allowed(L".hidden.md"), "hidden files are notes");
+    CHECK(!xie_vault_path_allowed(L".hidden\\a.md"), "hidden directory is skipped");
+    CHECK(!xie_vault_path_allowed(L".git\\a.md"), "a root .git is skipped");
+    CHECK(!xie_vault_path_allowed(L"dir\\.git\\a.md"), "a nested .git is skipped");
+    CHECK(!xie_vault_path_allowed(L"dir\\.hidden\\a.md"), "a nested hidden directory is skipped");
+    CHECK(!xie_vault_path_allowed(L"..\\a.md"), "a parent step is refused");
+    CHECK(!xie_vault_path_allowed(L"dir\\..\\a.md"), "an embedded parent step is refused");
+    CHECK(!xie_vault_path_allowed(L".."), "a bare parent step is refused");
+    CHECK(!xie_vault_path_allowed(L"dir\\.."), "a trailing parent step is refused");
+    CHECK(!xie_vault_path_allowed(L"."), "a bare current step is refused");
+    CHECK(!xie_vault_path_allowed(L"dir\\.\\a.md"), "a current step is refused");
+    CHECK(!xie_vault_path_allowed(L"dir\\\\a.md"), "a doubled separator is refused");
+    CHECK(!xie_vault_path_allowed(L"\\abs\\a.md"), "an absolute path is refused");
+    CHECK(!xie_vault_path_allowed(L"C:\\abs\\a.md"), "a drive path is refused");
+    CHECK(!xie_vault_path_allowed(L""), "an empty path is refused");
+}
+
+static void test_vault_inside(void)
+{
+    CHECK(xie_vault_path_inside(L"C:\\notes", L"C:\\notes\\a.md"), "a child is inside");
+    CHECK(xie_vault_path_inside(L"C:\\notes", L"C:\\notes"), "the root is inside itself");
+    CHECK(xie_vault_path_inside(L"C:\\notes", L"C:\\notes\\"), "a trailing separator is inside");
+    CHECK(xie_vault_path_inside(L"C:\\notes\\", L"C:\\notes\\a.md"), "root trailing slash");
+    CHECK(xie_vault_path_inside(L"C:\\NOTES", L"c:\\notes\\A.MD"), "ASCII case-insensitive");
+    CHECK(xie_vault_path_inside(L"C:/notes", L"C:\\notes\\a.md"), "slash styles are equivalent");
+    CHECK(!xie_vault_path_inside(L"C:\\notes", L"C:\\notes2\\a.md"), "a prefix sibling is outside");
+    CHECK(!xie_vault_path_inside(L"C:\\notes", L"D:\\notes\\a.md"), "another drive is outside");
+    CHECK(xie_vault_path_inside(L"C:\\", L"C:\\a.md"), "a drive root contains its children");
+    CHECK(xie_vault_path_inside(L"\\\\server\\share", L"\\\\server\\share\\a.md"),
+          "a UNC share contains its children");
+    CHECK(!xie_vault_path_inside(L"", L"C:\\a.md"), "an empty root contains nothing");
+    CHECK(!xie_vault_path_inside(L"C:\\notes", L""), "an empty path is outside");
+
+    wchar_t rel[64];
+    CHECK(xie_vault_rel_of_path(L"C:\\notes", L"C:\\notes\\dir\\a.md", rel, 64) == 1,
+          "rel of a child");
+    CHECK(wcscmp(rel, L"dir\\a.md") == 0, "rel is rooted at the vault");
+    CHECK(xie_vault_rel_of_path(L"C:\\notes", L"C:/notes/dir/a.md", rel, 64) == 1,
+          "rel normalizes slashes");
+    CHECK(wcscmp(rel, L"dir\\a.md") == 0, "rel normalizes slash bytes");
+    CHECK(xie_vault_rel_of_path(L"C:\\notes", L"C:\\notes", rel, 64) == 1, "rel of the root");
+    CHECK(wcscmp(rel, L"") == 0, "the root's rel is empty");
+    CHECK(xie_vault_rel_of_path(L"C:\\notes", L"C:\\other\\a.md", rel, 64) == 0,
+          "rel refuses an outside path");
+    CHECK(wcscmp(rel, L"") == 0, "an outside path clears rel");
+}
+
+static void test_vault_tree(void)
+{
+    xie_vault_paths paths;
+    xie_vault_paths_init(&paths);
+    vault_add(&paths, L"b.md");
+    vault_add(&paths, L"a.md");
+    vault_add(&paths, L"dir\\x.md");
+    vault_add(&paths, L"dir\\sub\\y.md");
+    vault_add(&paths, L"other\\z.md");
+    vault_add(&paths, L".hidden\\h.md");
+    vault_add(&paths, L"dir\\.git\\g.md");
+    vault_add(&paths, L"notes.txt");
+
+    xie_vault v;
+    xie_vault_init(&v);
+    CHECK(xie_vault_set_paths(&v, &paths) == 0, "build the vault tree");
+    CHECK(xie_vault_row_count(&v) == 8, "only md files and their directories are rows");
+
+    /* Directories first, then files, both by name; a directory's subtree is
+     * contiguous. */
+    CHECK(vault_row_is(&v, 0, L"dir", 0, 1), "the directory comes first");
+    CHECK(vault_row_is(&v, 1, L"dir\\sub", 1, 1), "nested directories come before files");
+    CHECK(vault_row_is(&v, 2, L"dir\\sub\\y.md", 2, 0), "a nested note follows its directory");
+    CHECK(vault_row_is(&v, 3, L"dir\\x.md", 1, 0), "a directory note follows its subdirectory");
+    CHECK(vault_row_is(&v, 4, L"other", 0, 1), "the next directory");
+    CHECK(vault_row_is(&v, 5, L"other\\z.md", 1, 0), "its note");
+    CHECK(vault_row_is(&v, 6, L"a.md", 0, 0), "root files come after directories");
+    CHECK(vault_row_is(&v, 7, L"b.md", 0, 0), "root files are name-sorted");
+
+    const xie_vault_row *dir = xie_vault_row_at(&v, 0);
+    CHECK(dir && dir->expanded == 1, "directories start expanded");
+    const xie_vault_row *sub = xie_vault_row_at(&v, 1);
+    CHECK(sub && sub->name && wcscmp(sub->name, L"sub") == 0, "a row shows the last component");
+
+    /* Collapsing hides the whole subtree and is keyed by the relative path. */
+    xie_vault_set_collapsed(&v, L"dir", 1);
+    CHECK(xie_vault_row_count(&v) == 5, "collapsing hides descendants");
+    CHECK(vault_row_is(&v, 0, L"dir", 0, 1), "the collapsed directory is still a row");
+    const xie_vault_row *closed = xie_vault_row_at(&v, 0);
+    CHECK(closed && closed->expanded == 0, "the collapsed row says so");
+    CHECK(xie_vault_collapsed(&v, L"DIR") == 1, "collapse lookup folds ASCII case");
+    CHECK(vault_row_index(&v, L"dir\\sub") == -1, "hidden descendants are not rows");
+
+    /* A rescan (a new file appears) keeps the user's collapse state. */
+    vault_add(&paths, L"dir\\new.md");
+    CHECK(xie_vault_set_paths(&v, &paths) == 0, "rescan the vault tree");
+    CHECK(xie_vault_collapsed(&v, L"dir") == 1, "a rescan keeps the collapse state");
+    CHECK(xie_vault_row_count(&v) == 5, "the collapsed subtree stays hidden after a rescan");
+    xie_vault_set_collapsed(&v, L"dir", 0);
+    CHECK(xie_vault_row_count(&v) == 9, "expanding shows the rescanned file");
+
+    /* The collapse set survives and can be enumerated (settings persistence). */
+    CHECK(xie_vault_collapsed_count(&v) == 0, "expanding removed the entry");
+    xie_vault_set_collapsed(&v, L"other", 1);
+    CHECK(xie_vault_collapsed_count(&v) == 1, "the collapse set has one entry");
+    CHECK(wcscmp(xie_vault_collapsed_at(&v, 0), L"other") == 0,
+          "the collapse set keeps the relative path");
+    xie_vault_clear_collapsed(&v);
+    CHECK(xie_vault_row_count(&v) == 9, "clearing the collapse set expands everything");
+
+    xie_vault_free(&v);
+    xie_vault_paths_free(&paths);
+}
+
+static void test_vault_sort(void)
+{
+    xie_vault_paths paths;
+    xie_vault_paths_init(&paths);
+    vault_add(&paths, L"Beta\\b.md");
+    vault_add(&paths, L"alpha\\a.md");
+    vault_add(&paths, L"Bravo.md");
+    vault_add(&paths, L"apple.md");
+    vault_add(&paths, L"Zeta.md");
+
+    xie_vault v;
+    xie_vault_init(&v);
+    CHECK(xie_vault_set_paths(&v, &paths) == 0, "build a case-mixed tree");
+    CHECK(vault_row_is(&v, 0, L"alpha", 0, 1), "directories sort before files");
+    CHECK(vault_row_is(&v, 1, L"alpha\\a.md", 1, 0), "the directory's note");
+    CHECK(vault_row_is(&v, 2, L"Beta", 0, 1), "directory names fold ASCII case");
+    CHECK(vault_row_is(&v, 3, L"Beta\\b.md", 1, 0), "the next directory's note");
+    CHECK(vault_row_is(&v, 4, L"apple.md", 0, 0), "file names fold ASCII case");
+    CHECK(vault_row_is(&v, 5, L"Bravo.md", 0, 0), "the next file");
+    CHECK(vault_row_is(&v, 6, L"Zeta.md", 0, 0), "the last file");
+    xie_vault_free(&v);
+    xie_vault_paths_free(&paths);
+}
+
+/* A flat 10k-file root is the tree-build side of "10k files": the scan budget
+ * is measured on real disk in --bench. This guards the model against a
+ * quadratic insert turning a 3 s scan into a minute. */
+static void test_vault_budget(void)
+{
+    xie_vault_paths paths;
+    xie_vault_paths_init(&paths);
+    wchar_t name[64];
+    for (int i = 0; i < 10000; i++) {
+        _snwprintf(name, 64, L"note-%05d.md", i);
+        name[63] = 0;
+        if (xie_vault_paths_add(&paths, name) != 0) {
+            CHECK(0, "alloc 10k paths");
+            xie_vault_paths_free(&paths);
+            return;
+        }
+    }
+
+    LARGE_INTEGER freq, t0, t1;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t0);
+
+    xie_vault v;
+    xie_vault_init(&v);
+    int rc = xie_vault_set_paths(&v, &paths);
+
+    QueryPerformanceCounter(&t1);
+    double ms = ((double)(t1.QuadPart - t0.QuadPart) * 1000.0) / (double)freq.QuadPart;
+    printf("     10k-file tree build: %.2f ms\n", ms);
+
+    CHECK(rc == 0, "build a 10k-file tree");
+    CHECK(xie_vault_row_count(&v) == 10000, "a flat 10k root has 10k rows");
+    CHECK(ms < 1000.0, "10k-file tree build under 1 s");
+    xie_vault_free(&v);
+    xie_vault_paths_free(&paths);
 }
 
 /* ------------------------------------------------------------ file io */
@@ -1717,6 +1931,12 @@ int main(void)
     test_grouping();
     test_coverage_samples();
     test_parse_budget();
+    test_vault_names();
+    test_vault_allowed();
+    test_vault_inside();
+    test_vault_tree();
+    test_vault_sort();
+    test_vault_budget();
     test_file_decode();
     test_file_encode();
     test_file_round_trip();
