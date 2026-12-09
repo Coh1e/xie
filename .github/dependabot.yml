@@ -1,0 +1,10 @@
+# Keep the CI actions current: GitHub moved the runners to Node 24, and an
+# action that still targets Node 20 only runs through a compatibility shim
+# (the green run on #7 carried that warning). One weekly PR is cheaper than a
+# red gate when the shim is removed.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
