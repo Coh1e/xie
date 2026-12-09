@@ -21,7 +21,7 @@ $env:PATH = [Environment]::GetEnvironmentVariable('Path','User') + ';' + [Enviro
 ```powershell
 cmake --preset default
 cmake --build build
-build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
+cmd /c "build\xie.exe --smoke"   # 无窗口自检；GUI 子系统用 cmd 取真实退出码
 ```
 
 **只有一个构建目录 `build`**：`tools/check.ps1` 用同一个 preset 构建它，所以 `build\xie.exe`
@@ -41,8 +41,10 @@ build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\commit.ps1 -Message "..."`。
   pre-commit 钩子是 `sh` 脚本，沙箱里 `sh` 起不来（`Win32 error 5`），git 会直接拒绝提交；
   用这个脚本走同一条检查，别用 `git -c core.hooksPath=` 绕（那才是真的跳过检查）
-- 收尾：提交后 `git push`，等 CI（windows-latest，跑完整 `check.ps1`，含 bench）绿再关 issue；
-  CI 红就先修，不关。
+- 收尾：提交后 `tools/push.ps1` 推送（同样用
+  `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\push.ps1`），等 CI
+  （windows-latest，跑完整 `check.ps1`，含 bench）绿再关 issue；CI 红就先修，不关。
+  不要直接 `git push`：沙箱里 credential helper 会经 `sh` 启动并失败，脚本注释里有原因和做法。
 - 变异验证（临时改坏源码再复原）后先强制重编：删对应 `.obj`，或
   `cmake --build build --clean-first`。同一秒内复原的文件 mtime 可能不新于旧目标文件，
   make 会静默复用改坏的 obj，把"修复无效"演成假象。
@@ -52,18 +54,17 @@ build\xie.exe --smoke      # 无窗口自检，退出码 0 即通过
   （当前 23.1.1），可用 `$env:CLANG_FORMAT` 指定。改配置或换版本时，先挑两三个代表文件
   `--dry-run` 看清差异，再全量 `format`。
 - `--smoke` 无可见窗口自检（窗口键位用隐藏窗口）；`--bench` 把分段耗时写到 `bench.txt`
-- `--shot out.png [--file <路径>] [--text <文本>] [--type <文本>] [--compose <文本>] [--select <a>,<b>] [--scroll <dips>] [--preview]`
-  —— 把一帧渲染成 PNG。**看界面用这个，不要让人去截图**；任意文档（`--file`）、组合串、选区、滚动都能拍。
-  默认无选区。验收截图提交到 `docs/shots/`，issue 里引这个路径。
-  例：`build\xie.exe --shot build\compose.png --text hello_world --select 6,11 --compose nihao`
-  例：`build\xie.exe --shot docs\shots\issue-6-sample-m2.png --file test\sample-m2.md`
+- `--shot out.png <选项>` —— 把一帧渲染成 PNG。**看界面用这个，不要让人去截图**；
+  完整选项（`--file` / `--text` / `--select` / `--scroll` / `--preview` …）见 `README.md`。
+  验收截图提交到 `docs/shots/`，issue 里引这个路径。
+  例：`build\xie.exe --shot docs\shots\issue-7-preview-m3.png --file test\sample-m3.md --preview`
 - `F12` 打开调试覆盖层（dpi、光标坐标、选区矩形数、IME 锚点偏移）
 
 ## 硬约束
 
-- **只写 C**，不引入 C++ 翻译单元（ADR-0002）。第三方库只允许 C ABI 或 vendor 源码；当前没有第三方依赖（md4c 没有引入，ADR-0012）。
-- **工具走 CMake target**（`cmake --build build --target <name>`），不新增 `.ps1` 脚本；
-  `tools/check.ps1` 与 `commit.ps1` 是既有编排，不再往里加检查逻辑。
+- **只写 C**，不引入 C++ 翻译单元（ADR-0002）。第三方库只允许 C ABI 或 vendor 源码；当前依赖见 `SPEC.md` §1。
+- **工具走 CMake target**（`cmake --build build --target <name>`），不新增检查用 `.ps1` 脚本；
+  `check.ps1`、`commit.ps1`、`push.ps1` 是既有编排，不再往里加检查逻辑。
 - `src/core/` **不得 include `windows.h`** 或任何 COM 头（ADR-0003）。
 - 渲染是**按需重绘**，不要加常驻帧循环（ADR-0001）。
 

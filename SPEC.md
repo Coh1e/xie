@@ -51,17 +51,9 @@ WYSIWYG 块编辑、数学公式、Mermaid、图片渲染、语法高亮着色�
 
 ## 5. 仓库结构
 
-```
-CMakeLists.txt
-SPEC.md  GLOSSARY.md  docs/adr/
-src/core/        buffer.c blocks.c display.c fileio.c document.c undo.c   (纯 C，无 windows.h)
-src/font/        xie_font.h  (接口)  fake_font.c  (测试用)
-src/platform/dwrite/  font_dwrite.c
-src/ui/          window.c editor.c preview.c utf8.h ime.c view.c tree.c panels.c com_guids.c
-src/app/         main.c settings.c
-test/            test_core.c
-_probe/          d2dtest.c  (真机验证探针，保留作证据)
-```
+当前文件布局以 `README.md` 的「目录」一节为准（单一事实源，避免两处清单漂移）。M4 / M5 计划新增：
+`src/core/index.c`（链接索引）、`src/ui/tree.c` / `panels.c`（树与面板）、`src/app/settings.c`
+（设置持久化）；字体接口（`src/font/` + `src/platform/dwrite/`）尚未抽出。
 
 ## 6. 构建
 

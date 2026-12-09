@@ -30,8 +30,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\check.ps1   # 构建 +
 git config core.hooksPath .githooks                                   # 让 pre-commit 跑 -Fast
 ```
 
-`--shot out.png [--file doc.md] [--preview]` 会把一帧渲染成 PNG，便于不看屏幕就核对绘制结果
-（`--file` 渲染任意文档，`--preview` 渲染预览）。验收截图提交在 [`docs/shots/`](docs/shots/)。
+`--shot out.png [--file <路径>] [--text <文本>] [--type <文本>] [--compose <文本>]
+[--select <a>,<b>] [--scroll <dips>] [--preview]` 会把一帧渲染成 PNG，便于不看屏幕就核对绘制结果
+（`--file` 渲染任意文档，`--preview` 渲染预览而不是源码）。验收截图提交在 [`docs/shots/`](docs/shots/)。
 
 ## 运行
 
