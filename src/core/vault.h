@@ -1,6 +1,9 @@
 /* The vault: the one root directory the tree shows, and the minimal tree
  * derived from it (ADR-0004).
  *
+ * Everything here is scoped to one vault root; `xie_vault` is that root's
+ * model (paths + rows + collapse set). The window widget is `src/ui/tree.c`.
+ *
  * Pure C, no Windows dependency (ADR-0003). The platform layer scans the disk
  * into a list of relative `.md` paths; this module owns everything that does
  * not need the file system: which paths the tree may show, how directories are
@@ -90,17 +93,19 @@ void xie_vault_free(xie_vault *vault);
  * preserved. Returns 0 on success, -1 on allocation failure. */
 int xie_vault_set_paths(xie_vault *vault, const xie_vault_paths *paths);
 
-/* Rebuild the visible rows from the tree and the collapse set. */
-void xie_vault_flatten(xie_vault *vault);
+/* Rebuild the visible rows from the tree and the collapse set. Returns 0 on
+ * success, -1 on allocation failure (the row list is left empty). */
+int xie_vault_flatten(xie_vault *vault);
 
 const xie_vault_row *xie_vault_row_at(const xie_vault *vault, size_t index);
 size_t xie_vault_row_count(const xie_vault *vault);
 
 /* Collapse state. `xie_vault_collapsed` is 1 when the directory at `rel` is
- * closed; a path that is not in the tree simply has no effect on the rows. */
+ * closed; a path that is not in the tree simply has no effect on the rows.
+ * Set/clear return 0 on success, -1 when the new rows could not be built. */
 int xie_vault_collapsed(const xie_vault *vault, const wchar_t *rel);
-void xie_vault_set_collapsed(xie_vault *vault, const wchar_t *rel, int collapsed);
-void xie_vault_clear_collapsed(xie_vault *vault);
+int xie_vault_set_collapsed(xie_vault *vault, const wchar_t *rel, int collapsed);
+int xie_vault_clear_collapsed(xie_vault *vault);
 size_t xie_vault_collapsed_count(const xie_vault *vault);
 const wchar_t *xie_vault_collapsed_at(const xie_vault *vault, size_t index);
 

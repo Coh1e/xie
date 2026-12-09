@@ -9,6 +9,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* One relative path has to fit the fixed prefix/name scratch below and the
+ * UI's path buffers. A longer path is skipped, not allowed to fail the whole
+ * scan: one unreadable corner must not empty the tree. */
+#define XIE_VAULT_PATH_MAX 1024
+
 /* ---------------------------------------------------------------- helpers */
 
 static int is_sep(wchar_t c)
@@ -164,7 +169,6 @@ int xie_vault_path_allowed(const wchar_t *rel)
         size_t start = i;
         while (i < n && !is_sep(rel[i])) i++;
         size_t len = i - start;
-        if (len == 0) return 0; /* doubled separator: not a path the tree shows */
 
         /* Is there another component after this one? */
         size_t j = i;
@@ -344,6 +348,7 @@ static int path_compare(const void *pa, const void *pb)
 static int path_usable(const wchar_t *rel)
 {
     if (!xie_vault_path_allowed(rel)) return 0;
+    if (wcslen(rel) >= XIE_VAULT_PATH_MAX) return 0;
     const wchar_t *name = rel;
     for (const wchar_t *p = rel; *p; p++) {
         if (is_sep(*p)) name = p + 1;
@@ -394,15 +399,16 @@ static int row_push(xie_vault *vault, const xie_vault_node *node, int depth)
     return 0;
 }
 
-static void flatten_node(xie_vault *vault, const xie_vault_node *node, int depth)
+static int flatten_node(xie_vault *vault, const xie_vault_node *node, int depth)
 {
     for (size_t i = 0; i < node->nkids; i++) {
         const xie_vault_node *kid = node->kids[i];
-        if (row_push(vault, kid, depth) != 0) return;
+        if (row_push(vault, kid, depth) != 0) return -1;
         if (kid->is_dir && collapsed_index(vault, kid->rel) < 0) {
-            flatten_node(vault, kid, depth + 1);
+            if (flatten_node(vault, kid, depth + 1) != 0) return -1;
         }
     }
+    return 0;
 }
 
 void xie_vault_init(xie_vault *vault)
@@ -431,8 +437,7 @@ int xie_vault_set_paths(xie_vault *vault, const xie_vault_paths *paths)
     if (!root) return -1;
     vault->root = root;
     if (!paths || paths->count == 0) {
-        xie_vault_flatten(vault);
-        return 0;
+        return xie_vault_flatten(vault);
     }
 
     const wchar_t **sorted = (const wchar_t **)malloc(paths->count * sizeof(*sorted));
@@ -464,15 +469,22 @@ int xie_vault_set_paths(xie_vault *vault, const xie_vault_paths *paths)
     }
 
     node_sort_kids(root);
-    xie_vault_flatten(vault);
+    if (xie_vault_flatten(vault) != 0) {
+        tree_free(vault);
+        return -1;
+    }
     return 0;
 }
 
-void xie_vault_flatten(xie_vault *vault)
+int xie_vault_flatten(xie_vault *vault)
 {
-    if (!vault) return;
+    if (!vault) return -1;
     vault->nrows = 0;
-    if (vault->root) flatten_node(vault, vault->root, 0);
+    if (vault->root && flatten_node(vault, vault->root, 0) != 0) {
+        vault->nrows = 0;
+        return -1;
+    }
+    return 0;
 }
 
 const xie_vault_row *xie_vault_row_at(const xie_vault *vault, size_t index)
@@ -492,17 +504,17 @@ int xie_vault_collapsed(const xie_vault *vault, const wchar_t *rel)
     return collapsed_index(vault, rel) >= 0;
 }
 
-void xie_vault_set_collapsed(xie_vault *vault, const wchar_t *rel, int collapsed)
+int xie_vault_set_collapsed(xie_vault *vault, const wchar_t *rel, int collapsed)
 {
-    if (!vault || !rel || !*rel) return;
+    if (!vault || !rel || !*rel) return -1;
     int index = collapsed_index(vault, rel);
 
     if (collapsed) {
-        if (index >= 0) return;
+        if (index >= 0) return 0;
         if (vault->ncollapsed == vault->collapsed_cap) {
             size_t next = vault->collapsed_cap ? vault->collapsed_cap * 2 : 16;
             wchar_t **items = (wchar_t **)realloc(vault->collapsed, next * sizeof(*items));
-            if (!items) return;
+            if (!items) return -1;
             vault->collapsed = items;
             vault->collapsed_cap = next;
         }
@@ -510,32 +522,31 @@ void xie_vault_set_collapsed(xie_vault *vault, const wchar_t *rel, int collapsed
         size_t at = 0;
         while (at < vault->ncollapsed && compare_fold(vault->collapsed[at], rel) < 0) at++;
         wchar_t *copy = copy_string(rel);
-        if (!copy) return;
+        if (!copy) return -1;
         memmove(&vault->collapsed[at + 1], &vault->collapsed[at],
                 (vault->ncollapsed - at) * sizeof(*vault->collapsed));
         vault->collapsed[at] = copy;
         vault->ncollapsed++;
-        xie_vault_flatten(vault);
-        return;
+        return xie_vault_flatten(vault);
     }
 
-    if (index < 0) return;
+    if (index < 0) return 0;
     free(vault->collapsed[index]);
     memmove(&vault->collapsed[index], &vault->collapsed[index + 1],
             (vault->ncollapsed - (size_t)index - 1) * sizeof(*vault->collapsed));
     vault->ncollapsed--;
-    xie_vault_flatten(vault);
+    return xie_vault_flatten(vault);
 }
 
-void xie_vault_clear_collapsed(xie_vault *vault)
+int xie_vault_clear_collapsed(xie_vault *vault)
 {
-    if (!vault) return;
+    if (!vault) return -1;
     for (size_t i = 0; i < vault->ncollapsed; i++) free(vault->collapsed[i]);
     free(vault->collapsed);
     vault->collapsed = NULL;
     vault->ncollapsed = 0;
     vault->collapsed_cap = 0;
-    xie_vault_flatten(vault);
+    return xie_vault_flatten(vault);
 }
 
 size_t xie_vault_collapsed_count(const xie_vault *vault)

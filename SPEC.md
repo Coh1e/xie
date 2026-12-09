@@ -52,7 +52,7 @@ WYSIWYG 块编辑、数学公式、Mermaid、图片渲染、语法高亮着色�
 ## 5. 仓库结构
 
 当前文件布局以 `README.md` 的「目录」一节为准（单一事实源，避免两处清单漂移）。
-M4 已新增 `src/core/vault.c`（笔记根模型）、`src/ui/tree.c`（树侧栏）与 `src/app/settings.c`
+M4 已新增 `src/core/vault.c`（笔记根模型）、`src/ui/tree.c`（树侧栏）与 `src/ui/settings.c`
 （设置持久化）；#8 计划新增 `src/core/index.c`（链接索引）与 backlink 面板。
 字体接口（`src/font/` + `src/platform/dwrite/`）尚未抽出。
 

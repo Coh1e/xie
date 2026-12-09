@@ -58,6 +58,8 @@ int xie_sys_save_dialog(HWND owner, WCHAR *path, size_t cap)
  * entry points we use is smaller than importing that trap into every TU. */
 typedef void *XIE_PIDLIST;
 
+/* Exact layout of BROWSEINFOW from shlobj.h (which we cannot include here);
+ * changing this struct without changing the Win32 one is a runtime crash. */
 typedef struct {
     HWND hwndOwner;
     void *pidlRoot;
@@ -68,6 +70,12 @@ typedef struct {
     LPARAM lParam;
     int iImage;
 } XIE_BROWSEINFOW;
+
+/* BIF_* values from shlobj.h, named here instead of importing the header's COM
+ * trap. */
+#define XIE_BIF_RETURNONLYFSDIRS 0x00000001
+#define XIE_BIF_EDITBOX 0x00000010
+#define XIE_BIF_NEWDIALOGSTYLE 0x00000040
 
 extern XIE_PIDLIST WINAPI SHBrowseForFolderW(XIE_BROWSEINFOW *bi);
 extern BOOL WINAPI SHGetPathFromIDListW(XIE_PIDLIST pidl, LPWSTR path);
@@ -83,8 +91,7 @@ int xie_sys_pick_folder(HWND owner, WCHAR *path, size_t cap)
     bi.hwndOwner = owner;
     bi.pszDisplayName = display;
     bi.lpszTitle = L"\x9009\x62E9\x7B14\x8BB0\x6839"; /* 选择笔记根 */
-    bi.ulFlags =
-        0x00000001 | 0x00000010 | 0x00000040; /* RETURNONLYFSDIRS | EDITBOX | NEWDIALOGSTYLE */
+    bi.ulFlags = XIE_BIF_RETURNONLYFSDIRS | XIE_BIF_EDITBOX | XIE_BIF_NEWDIALOGSTYLE;
 
     XIE_PIDLIST pidl = SHBrowseForFolderW(&bi);
     if (!pidl) return 0;

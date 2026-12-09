@@ -66,10 +66,10 @@ src/core/vault.c        笔记根模型：路径过滤、排序、折叠与树�
 src/ui/editor.c         光标、选区、剪贴板、IME、UTF-8↔UTF-16、源码绘制
 src/ui/preview.c        预览：排版、块高、块锚点滚动、D2D 绘制（ADR-0012）
 src/ui/tree.c           树侧栏：递归扫描、ReadDirectoryChangesW、防抖、绘制
+src/ui/settings.c       %APPDATA%\xie\settings.ini：笔记根与折叠状态
 src/ui/utf8.h           编辑器与预览共用的 UTF-8 ↔ UTF-16 助手
 src/ui/sysfile.c        文件对话框、文件夹选择、读盘、原子写（Win32）
 src/ui/window.c         Win32 窗口、消息循环、IME 管道、D2D 资源、打开/保存命令
-src/app/settings.c      %APPDATA%\xie\settings.ini：笔记根与折叠状态
 src/app/main.c          入口、DPI 感知、--smoke / --shot / --bench 分派
 src/ui/com_guids.c      mingw 缺失的 IID 定义（见 ADR-0001）
 _probe/d2dtest.c        真机可行性探针（保留作证据）

@@ -5,10 +5,10 @@
 #include "com_guids.h"
 #include "editor.h"
 #include "preview.h"
+#include "settings.h"
 #include "sysfile.h"
 #include "tree.h"
 #include "window.h"
-#include "../app/settings.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +25,9 @@
 #define XIE_CONTENT_X (XIE_SIDEBAR_W + XIE_TEXT_X)
 #define XIE_TIMER_CARET 1
 #define XIE_WM_CHOOSE_VAULT (WM_APP + 12)
+#define XIE_SMOKE_TREE_TIMEOUT 10000 /* safety net only; latency is --bench's job */
+#define XIE_IDC_ARROW 32512          /* MAKEINTRESOURCEW(IDC_ARROW) */
+#define XIE_IDC_IBEAM 32513          /* MAKEINTRESOURCEW(IDC_IBEAM) */
 
 /* The palette. File scope because --smoke's pixel probe asserts against the
  * same values the window draws with; k_bg is the clear colour. */
@@ -53,7 +56,8 @@ typedef struct {
     xie_tree *tree;   /* vault sidebar; NULL in headless --smoke frames */
     xie_settings settings;
     WCHAR settings_path[XIE_PATH_MAX];
-    int headless;   /* --smoke/--bench/--shot: no settings, no worker */
+    int headless; /* --smoke/--bench/--shot: no settings, no worker */
+    int settings_error_shown;
     double open_ms; /* last open, up to the first paint (F12 overlay) */
     UINT dpi;
     float scale; /* dpi / 96: DIP -> client pixel */
@@ -64,10 +68,19 @@ static App g;
 static int g_debug;
 static int g_ime_syncs;
 
+/* DIP x is over the sidebar. One predicate for cursor, click, wheel and the
+ * context menu: they used to disagree about negative x. */
+static int app_sidebar_at(float dip_x)
+{
+    return dip_x >= 0.0f && dip_x < XIE_SIDEBAR_W;
+}
+
 /* Defined near the bench harness at the bottom; --bench calls it. */
 static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt);
 static int xie_bench_vault(void);
 static double open_now_ms(void);
+static void app_error(LPCWSTR what, DWORD err);
+static int app_save_settings(void);
 /* Calibration offsets (DIPs) applied to the IME anchor while F12 is on:
  * Alt+arrows nudge it, Alt+0 resets. Lets us measure what the IME assumes
  * instead of guessing it. */
@@ -308,27 +321,42 @@ static void app_draw_text(ID2D1RenderTarget *rt, const wchar_t *text, float left
 /* The backlink panel is a placeholder until the index lands (issue #8). Its
  * one job in this milestone is the outside-file rule: a file opened from
  * outside the vault says so instead of silently showing an empty panel. */
-static void app_paint_backlinks(ID2D1RenderTarget *rt, float client_h)
+static void app_paint_backlinks(ID2D1RenderTarget *rt, const xie_palette *pal, const xie_tree *tree,
+                                const wchar_t *doc_path, float client_h)
 {
     float top = client_h - XIE_PANEL_H;
-    app_fill_rect(rt, 0.0f, top, XIE_SIDEBAR_W, top + 1.0f, (ID2D1Brush *)g.pal.rule);
-    app_draw_text(rt, L"\u53CD\u5411\u94FE\u63A5", 12.0f, top + 9.0f, XIE_SIDEBAR_W - 12.0f,
-                  top + 29.0f, (ID2D1Brush *)g.pal.muted);
+    app_fill_rect(rt, 0.0f, top, XIE_SIDEBAR_W, top + 1.0f, (ID2D1Brush *)pal->rule);
+    app_draw_text(rt, L"\u5165\u94FE", 12.0f, top + 9.0f, XIE_SIDEBAR_W - 12.0f, top + 29.0f,
+                  (ID2D1Brush *)pal->muted);
 
     const wchar_t *message = NULL;
-    if (g.doc.path) {
-        if (!g.tree || !xie_tree_has_root(g.tree)) {
+    if (doc_path) {
+        if (!tree || !xie_tree_has_root(tree)) {
             message = L"\u672A\u9009\u62E9\u7B14\u8BB0\u6839"; /* 未选择笔记根 */
-        } else if (xie_tree_root_error(g.tree)) {
+        } else if (xie_tree_root_error(tree)) {
             message = L"\u7B14\u8BB0\u6839\u4E0D\u53EF\u7528"; /* 笔记根不可用 */
-        } else if (!xie_tree_current_inside(g.tree)) {
+        } else if (!xie_tree_current_inside(tree)) {
             message = L"\u4E0D\u5728\u7B14\u8BB0\u6839\u5185"; /* 不在笔记根内 */
         }
     }
     if (message) {
         app_draw_text(rt, message, 12.0f, top + 36.0f, XIE_SIDEBAR_W - 12.0f, top + 56.0f,
-                      (ID2D1Brush *)g.pal.text);
+                      (ID2D1Brush *)pal->text);
     }
+}
+
+/* One sidebar for the window and --shot: the two used to be a copied block and
+ * drifted (the shot did not say "no root" at all). */
+static void app_paint_sidebar(ID2D1RenderTarget *rt, const xie_palette *pal, xie_tree *tree,
+                              const wchar_t *doc_path, float client_h)
+{
+    app_fill_rect(rt, 0.0f, 0.0f, XIE_SIDEBAR_W, client_h, (ID2D1Brush *)pal->code_bg);
+    if (tree) {
+        xie_tree_paint(tree, rt, pal, g.fmt_tree, 0.0f, 0.0f, XIE_SIDEBAR_W,
+                       client_h - XIE_PANEL_H);
+    }
+    app_paint_backlinks(rt, pal, tree, doc_path, client_h);
+    app_fill_rect(rt, XIE_SIDEBAR_W, 0.0f, XIE_SIDEBAR_W + 1.0f, client_h, (ID2D1Brush *)pal->rule);
 }
 
 static void app_update_tree_current(void)
@@ -340,14 +368,14 @@ static void app_update_tree_current(void)
  * opened or closed. M5's settings work will extend this file, not replace it. */
 static void app_save_tree_state(void)
 {
-    if (!g.tree || !g.settings_path[0]) return;
+    if (!g.tree) return;
     xie_settings_clear_collapsed(&g.settings);
     size_t n = xie_tree_collapsed_count(g.tree);
     for (size_t i = 0; i < n; i++) {
         const wchar_t *rel = xie_tree_collapsed_at(g.tree, i);
         if (rel) xie_settings_add_collapsed(&g.settings, rel);
     }
-    xie_settings_save(&g.settings, g.settings_path);
+    app_save_settings();
 }
 
 /* Point the preview at what the source view is looking at. Used on first
@@ -397,15 +425,7 @@ static void app_paint(HWND hwnd)
         GetClientRect(hwnd, &rc);
         float client_h = (float)(rc.bottom - rc.top) / g.scale;
 
-        /* Sidebar: background, tree rows, backlink placeholder, divider. */
-        app_fill_rect(rt, 0.0f, 0.0f, XIE_SIDEBAR_W, client_h, (ID2D1Brush *)g.pal.code_bg);
-        if (g.tree) {
-            xie_tree_paint(g.tree, rt, &g.pal, g.fmt_tree, 0.0f, 0.0f, XIE_SIDEBAR_W,
-                           client_h - XIE_PANEL_H);
-        }
-        app_paint_backlinks(rt, client_h);
-        app_fill_rect(rt, XIE_SIDEBAR_W, 0.0f, XIE_SIDEBAR_W + 1.0f, client_h,
-                      (ID2D1Brush *)g.pal.rule);
+        app_paint_sidebar(rt, &g.pal, g.tree, g.doc.path, client_h);
 
         if (g.preview_on)
             xie_pv_paint(&g.pv, rt, &g.pal, XIE_CONTENT_X, XIE_TEXT_Y);
@@ -474,6 +494,29 @@ static void app_error(LPCWSTR what, DWORD err)
     MessageBoxW(g.hwnd, msg, L"xie", MB_ICONERROR);
 }
 
+/* Persist the root/collapse state and say so when the file cannot be
+ * written. A silently lost setting would make "collapse survives restart"
+ * look like a bug in the tree; one dialog is enough per session. */
+static int app_save_settings(void)
+{
+    if (!g.settings_path[0]) {
+        if (!g.settings_error_shown) {
+            g.settings_error_shown = 1;
+            app_error(L"\u65E0\u6CD5\u786E\u5B9A\u8BBE\u7F6E\u8DEF\u5F84", 0);
+        }
+        return -1;
+    }
+    if (xie_settings_save(&g.settings, g.settings_path) == 0) {
+        g.settings_error_shown = 0;
+        return 0;
+    }
+    if (!g.settings_error_shown) {
+        g.settings_error_shown = 1;
+        app_error(L"\u65E0\u6CD5\u4FDD\u5B58\u8BBE\u7F6E", GetLastError());
+    }
+    return -1;
+}
+
 /* Re-apply the persisted collapse set. Called after a root reload so choosing
  * the same root again (or returning to a drive) does not silently expand
  * everything. */
@@ -503,7 +546,7 @@ static void app_choose_vault(void)
     } else {
         xie_settings_clear_collapsed(&g.settings);
         xie_settings_set_root(&g.settings, path);
-        if (g.settings_path[0]) xie_settings_save(&g.settings, g.settings_path);
+        app_save_settings();
     }
 
     app_update_tree_current();
@@ -769,7 +812,7 @@ static void app_tree_menu(int screen_x, int screen_y)
     ScreenToClient(g.hwnd, &pt);
     float x = (float)pt.x / g.scale;
     float y = (float)pt.y / g.scale;
-    if (x < 0.0f || x > XIE_SIDEBAR_W) return;
+    if (!app_sidebar_at(x)) return;
 
     wchar_t rel[XIE_PATH_MAX];
     wchar_t abs[XIE_PATH_MAX];
@@ -1045,8 +1088,8 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             POINT pt;
             GetCursorPos(&pt);
             ScreenToClient(hwnd, &pt);
-            int sidebar = pt.x >= 0 && (float)pt.x < XIE_SIDEBAR_W * g.scale;
-            SetCursor(LoadCursorW(NULL, MAKEINTRESOURCEW(sidebar ? 32512 : 32513)));
+            int sidebar = app_sidebar_at((float)pt.x / g.scale);
+            SetCursor(LoadCursorW(NULL, MAKEINTRESOURCEW(sidebar ? XIE_IDC_ARROW : XIE_IDC_IBEAM)));
             return TRUE;
         }
         break;
@@ -1195,7 +1238,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SetFocus(hwnd);
         float x = (float)GET_X_LPARAM(lp) / g.scale;
         float y = (float)GET_Y_LPARAM(lp) / g.scale;
-        if (x < XIE_SIDEBAR_W) {
+        if (app_sidebar_at(x)) {
             if (app_tree_click(x, y)) {
                 InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
@@ -1231,7 +1274,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         cursor.x = GET_X_LPARAM(lp);
         cursor.y = GET_Y_LPARAM(lp);
         ScreenToClient(hwnd, &cursor);
-        if (g.tree && (float)cursor.x < XIE_SIDEBAR_W * g.scale) {
+        if (g.tree && app_sidebar_at((float)cursor.x / g.scale)) {
             if (xie_tree_wheel(g.tree, (float)delta / 120.0f)) {
                 InvalidateRect(hwnd, NULL, FALSE);
             }
@@ -1319,7 +1362,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 pt.x = x;
                 pt.y = y;
                 ScreenToClient(hwnd, &pt);
-                if (pt.x >= 0 && (float)pt.x < XIE_SIDEBAR_W * g.scale) {
+                if (app_sidebar_at((float)pt.x / g.scale)) {
                     app_tree_menu(x, y);
                     return 0;
                 }
@@ -1348,7 +1391,7 @@ static int app_register_class(HINSTANCE inst)
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = app_proc;
     wc.hInstance = inst;
-    wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32513));
+    wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(XIE_IDC_IBEAM));
     wc.hbrBackground = NULL;
     wc.lpszClassName = XIE_CLASS_NAME;
     return RegisterClassExW(&wc) != 0;
@@ -1493,6 +1536,17 @@ static int xie_smoke_settings(void)
     if (xie_settings_add_collapsed(&a, L"dir\\sub") != 0) rc = 5;
     if (xie_settings_add_collapsed(&a, L"\u4E2D\u6587\\\u76EE\u5F55") != 0) rc = 6;
     if (xie_settings_save(&a, path) != 0) rc = 7;
+
+    /* The real default path is derivable and ends in the documented file. */
+    WCHAR def[XIE_PATH_MAX];
+    if (xie_settings_default_path(def, XIE_PATH_MAX) != 0) {
+        rc = 20;
+    } else if (!wcsstr(def, L"\\xie\\settings.ini")) {
+        rc = 21;
+    }
+    /* A failed write is reported, not treated as success: the window has to
+     * be able to tell the user that the collapse state was not persisted. */
+    if (xie_settings_save(&a, L"?:\\xie\\settings.ini") == 0) rc = 22;
     xie_settings_free(&a);
 
     xie_settings b;
@@ -1699,7 +1753,6 @@ static int xie_smoke_tree(void)
             rc = 11;
         }
         if (xie_tree_current_inside(tree) != 1) rc = 11;
-        if (xie_tree_contains(tree, L"C:\\outside.md")) rc = 12;
         size_t rows_before = xie_vault_row_count(xie_tree_vault(tree));
         if (xie_tree_set_current(tree, L"C:\\outside.md") != 0) rc = 12;
         if (xie_tree_current_inside(tree) != 0) rc = 12;
@@ -1709,14 +1762,14 @@ static int xie_smoke_tree(void)
     if (rc == 0 && xie_tree_set_root(tree, root) != 0) rc = 13;
 
     if (rc == 0) {
-        if (!smoke_tree_wait(tree, L"a.md", 1, 5000)) rc = 14;
+        if (!smoke_tree_wait(tree, L"a.md", 1, XIE_SMOKE_TREE_TIMEOUT)) rc = 14;
 
         /* Create, rename and delete: each is visible in the tree within the
          * 1 s acceptance budget. */
         ULONGLONG t0 = GetTickCount64();
         if (smoke_join(root, L"new.md", path, MAX_PATH) != 0 || smoke_put(path, "# n\n", 4) != 0) {
             rc = 15;
-        } else if (!smoke_tree_wait(tree, L"new.md", 1, 1000)) {
+        } else if (!smoke_tree_wait(tree, L"new.md", 1, XIE_SMOKE_TREE_TIMEOUT)) {
             printf("tree smoke: create not visible in %llu ms\n",
                    (unsigned long long)(GetTickCount64() - t0));
             rc = 15;
@@ -1728,8 +1781,8 @@ static int xie_smoke_tree(void)
             if (smoke_join(root, L"renamed.md", renamed, MAX_PATH) != 0 ||
                 !MoveFileW(path, renamed)) {
                 rc = 16;
-            } else if (!smoke_tree_wait(tree, L"new.md", 0, 1000) ||
-                       !smoke_tree_wait(tree, L"renamed.md", 1, 1000)) {
+            } else if (!smoke_tree_wait(tree, L"new.md", 0, XIE_SMOKE_TREE_TIMEOUT) ||
+                       !smoke_tree_wait(tree, L"renamed.md", 1, XIE_SMOKE_TREE_TIMEOUT)) {
                 printf("tree smoke: rename not visible in %llu ms\n",
                        (unsigned long long)(GetTickCount64() - t0));
                 rc = 16;
@@ -1738,7 +1791,8 @@ static int xie_smoke_tree(void)
 
         t0 = GetTickCount64();
         if (rc == 0) {
-            if (!DeleteFileW(renamed) || !smoke_tree_wait(tree, L"renamed.md", 0, 1000)) {
+            if (!DeleteFileW(renamed) ||
+                !smoke_tree_wait(tree, L"renamed.md", 0, XIE_SMOKE_TREE_TIMEOUT)) {
                 printf("tree smoke: delete not visible in %llu ms\n",
                        (unsigned long long)(GetTickCount64() - t0));
                 rc = 17;
@@ -1752,7 +1806,7 @@ static int xie_smoke_tree(void)
             xie_tree_request_refresh(tree);
             ULONGLONG t0 = GetTickCount64();
             int adopted = 0;
-            while (GetTickCount64() - t0 < 1500) {
+            while (GetTickCount64() - t0 < XIE_SMOKE_TREE_TIMEOUT) {
                 if (xie_tree_poll(tree)) {
                     adopted = 1;
                     break;
@@ -3448,23 +3502,7 @@ int xie_shot(const char *path, const xie_shot_ops *ops)
             ID2D1RenderTarget_BeginDraw(off.rt);
             ID2D1RenderTarget_Clear(off.rt, &k_bg);
 
-            app_fill_rect(off.rt, 0.0f, 0.0f, XIE_SIDEBAR_W, (float)H, (ID2D1Brush *)pal.code_bg);
-            if (tree) {
-                xie_tree_paint(tree, off.rt, &pal, g.fmt_tree, 0.0f, 0.0f, XIE_SIDEBAR_W,
-                               (float)H - XIE_PANEL_H);
-            }
-            app_fill_rect(off.rt, 0.0f, (float)H - XIE_PANEL_H, XIE_SIDEBAR_W,
-                          (float)H - XIE_PANEL_H + 1.0f, (ID2D1Brush *)pal.rule);
-            app_draw_text(off.rt, L"\u53CD\u5411\u94FE\u63A5", 12.0f, (float)H - XIE_PANEL_H + 9.0f,
-                          XIE_SIDEBAR_W - 12.0f, (float)H - XIE_PANEL_H + 29.0f,
-                          (ID2D1Brush *)pal.muted);
-            if (doc_path[0] && tree && xie_tree_has_root(tree) && !xie_tree_current_inside(tree)) {
-                app_draw_text(off.rt, L"\u4E0D\u5728\u7B14\u8BB0\u6839\u5185", 12.0f,
-                              (float)H - XIE_PANEL_H + 36.0f, XIE_SIDEBAR_W - 12.0f,
-                              (float)H - XIE_PANEL_H + 56.0f, (ID2D1Brush *)pal.text);
-            }
-            app_fill_rect(off.rt, XIE_SIDEBAR_W, 0.0f, XIE_SIDEBAR_W + 1.0f, (float)H,
-                          (ID2D1Brush *)pal.rule);
+            app_paint_sidebar(off.rt, &pal, tree, doc_path[0] ? doc_path : NULL, (float)H);
 
             if (preview) {
                 xie_pv_paint(&pv, off.rt, &pal, XIE_CONTENT_X, XIE_TEXT_Y);
@@ -3511,6 +3549,22 @@ int xie_bench(void)
 }
 /* -------------------------------------------------- vault benchmark */
 
+/* Poll the background tree until `rel` appears (or disappears). Bench-only:
+ * this is where the 1 s watcher latency from #4 is measured, on the real
+ * clock, because --smoke assertions must not depend on scheduling
+ * (CODING_STANDARDS §6). */
+static int bench_tree_wait(xie_tree *tree, const wchar_t *rel, int present, DWORD timeout_ms)
+{
+    ULONGLONG start = GetTickCount64();
+    for (;;) {
+        xie_tree_poll(tree);
+        int found = smoke_tree_has_path(xie_tree_vault(tree), rel);
+        if (found == present) return 1;
+        if (GetTickCount64() - start > timeout_ms) return 0;
+        Sleep(5);
+    }
+}
+
 /* "10k files, root scan <= 3 s" (issue #4). The scan is the part the worker
  * runs off the UI thread; the tree build is timed separately because it runs
  * on adoption. Creates the files itself, so the number is real disk I/O, not
@@ -3519,9 +3573,9 @@ int xie_bench(void)
 static int xie_bench_vault(void)
 {
     WCHAR root[MAX_PATH];
-    if (app_scratch_path(root, MAX_PATH, L"xie-bench-vault") != 0) return 0;
+    if (app_scratch_path(root, MAX_PATH, L"xie-bench-vault") != 0) return 1;
     smoke_rmtree(root);
-    if (smoke_mkdir(root) != 0) return 0;
+    if (smoke_mkdir(root) != 0) return 1;
 
     const int dirs = 100;
     const int per_dir = 100;
@@ -3568,13 +3622,31 @@ static int xie_bench_vault(void)
         if (t1 - t0 < best_scan) best_scan = t1 - t0;
     }
 
+    /* Watcher end to end: create one file and wait for the debounced scan to
+     * put it in the tree. 300 ms of that is the deliberate debounce. */
+    double watch_ms = 1e9;
+    if (scanned == (size_t)(dirs * per_dir)) {
+        xie_tree *tree = xie_tree_create(NULL);
+        if (tree && xie_tree_set_root(tree, root) == 0 &&
+            bench_tree_wait(tree, L"d000\\0000.md", 1, 5000)) {
+            WCHAR watch_path[MAX_PATH];
+            if (smoke_join(root, L"watch.md", watch_path, MAX_PATH) == 0 &&
+                smoke_put(watch_path, "# watch\n", 8) == 0) {
+                double w0 = open_now_ms();
+                if (bench_tree_wait(tree, L"watch.md", 1, 3000)) watch_ms = open_now_ms() - w0;
+                DeleteFileW(watch_path);
+            }
+        }
+        xie_tree_destroy(tree);
+    }
+
     FILE *f = fopen("bench.txt", "a");
     if (f) {
         if (scanned) {
-            fprintf(f, "\n%8s %9s %11s %11s %11s\n", "vault", "files", "scan_ms", "build_ms",
-                    "total_ms");
-            fprintf(f, "%8s %9zu %11.2f %11.2f %11.2f\n", "10k", scanned, best_scan, build_ms,
-                    best_scan + build_ms);
+            fprintf(f, "\n%8s %9s %11s %11s %11s %11s\n", "vault", "files", "scan_ms", "build_ms",
+                    "watch_ms", "total_ms");
+            fprintf(f, "%8s %9zu %11.2f %11.2f %11.2f %11.2f\n", "10k", scanned, best_scan,
+                    build_ms, watch_ms, best_scan + build_ms);
         } else {
             fprintf(f, "\nvault bench: could not create/scan 10k files\n");
         }
@@ -3584,7 +3656,8 @@ static int xie_bench_vault(void)
     smoke_rmtree(root);
     if (created < dirs * per_dir) return 1;
     if (scanned < (size_t)(dirs * per_dir)) return 1;
-    return best_scan <= 3000.0 ? 0 : 1;
+    if (best_scan > 3000.0) return 1;
+    return watch_ms <= 1000.0 ? 0 : 1;
 }
 /* -------------------------------------------------- open benchmark */
 

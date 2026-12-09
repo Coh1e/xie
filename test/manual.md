@@ -21,9 +21,9 @@
 | 结构着色：底纹/竖线/横线/列表符号与滚动的像素对齐、折行底纹 | `--smoke`：`xie_smoke_style_pixels`；`--shot` 出 PNG |
 | 预览：显示模型 1:1、标题字号、装饰像素、块锚点往返、编辑一行只重排一块 | `--smoke`：`xie_smoke_preview` |
 | 预览：`Ctrl+E` 消息路径、只读、滚轮滚动、切回后源码滚动跟随 | `--smoke`：`xie_smoke_window_keys` |
-| 树：扫描过滤、排序、根外判定、折叠重扫保持、watcher 1 s 内反映新建/改名/删除 | `--smoke`：`xie_smoke_tree` |
-| 笔记根 + 折叠状态的 settings.ini 往返（含非 ASCII 路径） | `--smoke`：`xie_smoke_settings` |
-| 1 万文件根目录扫描预算（≤ 3 s） | `--bench` 的 `vault` 行，超预算返回非零 |
+| 树：扫描过滤、排序、根外判定、折叠重扫保持、watcher 新建/改名/删除最终反映 | `--smoke`：`xie_smoke_tree` |
+| 笔记根 + 折叠状态的 settings.ini 往返（含非 ASCII 路径、写失败返回错误） | `--smoke`：`xie_smoke_settings` |
+| 1 万文件根目录扫描预算（≤ 3 s）与 watcher 端到端（≤ 1 s） | `--bench` 的 `vault` 行；超预算返回非零 |
 
 本机提示：`build\xie.exe` 是沙箱构建，带 Low 完整性标签；人工跑前把它复制到工作区外
 （如 `%USERPROFILE%\xie-manual.exe`）再启动，否则文件对话框/IME 可能假失败。

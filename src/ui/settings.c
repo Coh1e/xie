@@ -1,6 +1,7 @@
 #include "settings.h"
 
-#include "../ui/compat.h"
+#include "compat.h"
+#include "sysfile.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,8 +80,9 @@ int xie_settings_load(xie_settings *settings, const wchar_t *path)
     xie_settings_free(settings);
     xie_settings_init(settings);
 
-    wchar_t buf[1024];
-    DWORD n = GetPrivateProfileStringW(L"vault", L"root", L"", buf, 1024, path);
+    wchar_t buf[XIE_PATH_MAX];
+    DWORD n = GetPrivateProfileStringW(L"vault", L"root", L"", buf, XIE_PATH_MAX, path);
+    if (n == XIE_PATH_MAX - 1) return -1; /* the value did not fit: refuse it */
     if (n > 0 && buf[0]) {
         if (xie_settings_set_root(settings, buf) != 0) return -1;
     }
@@ -94,7 +96,8 @@ int xie_settings_load(xie_settings *settings, const wchar_t *path)
         _snwprintf(key, 64, L"collapsed%d", i);
         key[63] = 0;
         buf[0] = 0;
-        n = GetPrivateProfileStringW(L"tree", key, L"", buf, 1024, path);
+        n = GetPrivateProfileStringW(L"tree", key, L"", buf, XIE_PATH_MAX, path);
+        if (n == XIE_PATH_MAX - 1) return -1;
         if (n > 0 && buf[0]) {
             if (xie_settings_add_collapsed(settings, buf) != 0) return -1;
         }
@@ -106,9 +109,9 @@ int xie_settings_load(xie_settings *settings, const wchar_t *path)
  * directory itself exists; %APPDATA%\xie may not. */
 static void ensure_parent(const wchar_t *path)
 {
-    wchar_t dir[1024];
-    wcsncpy(dir, path, 1024 - 1);
-    dir[1023] = 0;
+    wchar_t dir[XIE_PATH_MAX];
+    wcsncpy(dir, path, XIE_PATH_MAX - 1);
+    dir[XIE_PATH_MAX - 1] = 0;
     wchar_t *slash = wcsrchr(dir, L'\\');
     if (!slash) return;
     *slash = 0;

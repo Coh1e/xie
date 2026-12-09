@@ -20,10 +20,10 @@ set(XIE_CORE_SOURCES
 
 add_executable(xie WIN32
   src/app/main.c
-  src/app/settings.c
   ${XIE_CORE_SOURCES}
   src/ui/editor.c
   src/ui/preview.c
+  src/ui/settings.c
   src/ui/sysfile.c
   src/ui/tree.c
   src/ui/window.c

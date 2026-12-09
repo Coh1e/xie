@@ -37,6 +37,8 @@ struct xie_tree {
 
 /* ---------------------------------------------------------------- paths */
 
+static void tree_clamp_scroll(xie_tree *tree);
+
 static int path_join(const WCHAR *dir, const WCHAR *name, WCHAR *out, size_t cap)
 {
     size_t n = wcslen(dir);
@@ -157,11 +159,12 @@ static int watch_start(HANDLE dir, HANDLE change, OVERLAPPED *ov, char *buf)
     ResetEvent(change);
     ZeroMemory(ov, sizeof(*ov));
     ov->hEvent = change;
+    /* Names only: the tree shows names, so an external content write does not
+     * need to rescan the vault. Our own save asks for its refresh explicitly
+     * (ADR-0004) and a rename/atomic replace still reports a name change. */
     return ReadDirectoryChangesW(dir, buf, TREE_NOTIFY_BUF, TRUE,
-                                 FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
-                                     FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE |
-                                     FILE_NOTIFY_CHANGE_CREATION,
-                                 NULL, ov, NULL)
+                                 FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME, NULL,
+                                 ov, NULL)
                ? 0
                : -1;
 }
@@ -212,10 +215,16 @@ static DWORD WINAPI tree_worker(LPVOID param)
         if (wait != WAIT_OBJECT_0 + 2) break;
 
         DWORD bytes = 0;
-        if (!GetOverlappedResult(dir, &ov, &bytes, FALSE) &&
-            GetLastError() != ERROR_OPERATION_ABORTED) {
-            tree_post(tree, &(xie_vault_paths){0}, 1);
-            break;
+        if (!GetOverlappedResult(dir, &ov, &bytes, FALSE)) {
+            DWORD err = GetLastError();
+            if (err == ERROR_OPERATION_ABORTED) break;
+            /* A failed read (including a buffer overflow, which arrives as
+             * ERROR_NOTIFY_ENUM_DIR) means we cannot trust the event chain.
+             * Rescan and keep watching instead of blanking the tree: one bad
+             * event must not kill the sidebar for the rest of the session. */
+            tree_scan_and_post(tree);
+            if (watch_start(dir, change, &ov, buf) != 0) break;
+            continue;
         }
 
         /* Debounce: a burst (save, rename, delete) becomes one scan. Any
@@ -394,6 +403,7 @@ int xie_tree_poll(xie_tree *tree)
     int rc = xie_vault_set_paths(&tree->vault, &paths);
     xie_vault_paths_free(&paths);
     tree->root_error = error || rc != 0;
+    tree_clamp_scroll(tree);
     return 1;
 }
 
@@ -415,8 +425,7 @@ int xie_tree_toggle(xie_tree *tree, const wchar_t *rel)
 int xie_tree_set_collapsed(xie_tree *tree, const wchar_t *rel, int collapsed)
 {
     if (!tree) return -1;
-    xie_vault_set_collapsed(&tree->vault, rel, collapsed);
-    return 0;
+    return xie_vault_set_collapsed(&tree->vault, rel, collapsed);
 }
 
 size_t xie_tree_collapsed_count(const xie_tree *tree)
@@ -430,11 +439,6 @@ const wchar_t *xie_tree_collapsed_at(const xie_tree *tree, size_t index)
 }
 
 /* ----------------------------------------------------------- document */
-
-int xie_tree_contains(const xie_tree *tree, const wchar_t *abs_path)
-{
-    return tree && tree->has_root && abs_path && xie_vault_path_inside(tree->root, abs_path);
-}
 
 static void tree_clamp_scroll(xie_tree *tree)
 {
@@ -459,19 +463,8 @@ int xie_tree_set_current(xie_tree *tree, const wchar_t *abs_path)
         return 0;
     }
     tree->current_inside = 1;
-
-    for (size_t i = 0; i < xie_vault_row_count(&tree->vault); i++) {
-        const xie_vault_row *row = xie_vault_row_at(&tree->vault, i);
-        if (row && _wcsicmp(row->rel, tree->current_rel) == 0) {
-            float top = (float)i * TREE_ROW_H;
-            float bottom = top + TREE_ROW_H;
-            float view = tree->view_h - TREE_HEADER_H;
-            if (top < tree->scroll) tree->scroll = top;
-            if (bottom > tree->scroll + view) tree->scroll = bottom - view;
-            break;
-        }
-    }
-    tree_clamp_scroll(tree);
+    /* Highlight only: do not scroll the user's tree on every adopted
+     * snapshot. Opening from the tree leaves the row where it was clicked. */
     return 1;
 }
 

@@ -904,6 +904,31 @@ static void test_vault_budget(void)
     xie_vault_paths_free(&paths);
 }
 
+/* A path longer than the model's scratch is skipped, not a reason to empty
+ * the tree: the rest of the vault must still be visible. */
+static void test_vault_long_path(void)
+{
+    xie_vault_paths paths;
+    xie_vault_paths_init(&paths);
+    vault_add(&paths, L"short.md");
+
+    wchar_t longpath[1600];
+    for (size_t i = 0; i < 1500; i++) longpath[i] = L'a';
+    longpath[1500] = L'.';
+    longpath[1501] = L'm';
+    longpath[1502] = L'd';
+    longpath[1503] = 0;
+    vault_add(&paths, longpath);
+
+    xie_vault v;
+    xie_vault_init(&v);
+    CHECK(xie_vault_set_paths(&v, &paths) == 0, "a too-long path does not fail the scan");
+    CHECK(xie_vault_row_count(&v) == 1, "the too-long path is skipped");
+    CHECK(vault_row_is(&v, 0, L"short.md", 0, 0), "the rest of the tree survives");
+    xie_vault_free(&v);
+    xie_vault_paths_free(&paths);
+}
+
 /* ------------------------------------------------------------ file io */
 
 /* Decode a literal file image and compare against the expected buffer text.
@@ -1937,6 +1962,7 @@ int main(void)
     test_vault_tree();
     test_vault_sort();
     test_vault_budget();
+    test_vault_long_path();
     test_file_decode();
     test_file_encode();
     test_file_round_trip();

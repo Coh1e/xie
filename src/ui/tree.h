@@ -58,7 +58,6 @@ const wchar_t *xie_tree_collapsed_at(const xie_tree *tree, size_t index);
 /* Highlight and classify the open document. `set_current` returns 1 when the
  * path is inside the root (the backlink panel's "outside" rule). */
 int xie_tree_set_current(xie_tree *tree, const wchar_t *abs_path);
-int xie_tree_contains(const xie_tree *tree, const wchar_t *abs_path);
 int xie_tree_current_inside(const xie_tree *tree);
 
 /* Geometry: `h` is the whole sidebar height, header included. */
