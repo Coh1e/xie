@@ -4786,6 +4786,7 @@ static int xie_bench_vault(void)
     }
 
     FILE *f = fopen("bench.txt", "a");
+    int wrote = 0;
     if (f) {
         if (scanned) {
             fprintf(f, "\n%8s %9s %11s %11s %11s %11s\n", "vault", "files", "scan_ms", "build_ms",
@@ -4799,10 +4800,12 @@ static int xie_bench_vault(void)
         } else {
             fprintf(f, "\nvault bench: could not create/scan 10k files\n");
         }
+        wrote = !ferror(f);
         fclose(f);
     }
 
     smoke_rmtree(root);
+    if (!wrote) return 1;
     if (created < dirs * per_dir) return 1;
     if (!have_target) return 1;
     if (scanned < (size_t)(dirs * per_dir) + 1) return 1;
@@ -5053,17 +5056,9 @@ static double xie_bench_cold_start(void)
 
 /* ------------------------------------------------ IME soak (SPEC §3) */
 
-static unsigned long long soak_handle_count(void)
-{
-    DWORD n = 0;
-    return GetProcessHandleCount(GetCurrentProcess(), &n) ? (unsigned long long)n : 0;
-}
-
-/* SPEC §3's Chinese-IME row has parts a headless harness can honestly own:
- * composition never reaches the buffer until commit, the composition geometry
- * is finite for every character position, and ten minutes of continuous
- * composing / committing / cancelling neither crashes nor leaks. The real
- * Microsoft Pinyin candidate window still needs a human (test/manual.md). */
+/* Device-owning entry point for the editor-level soak. The composition loop
+ * lives in editor.c next to the other editor harness (xie_ed_bench); window.c
+ * keeps the same device setup every headless mode uses. */
 int xie_ime_soak(double seconds)
 {
     g.headless = 1;
@@ -5077,243 +5072,11 @@ int xie_ime_soak(double seconds)
         return 2;
     }
 
-    /* A few hundred lines in the block kinds, so the composition is laid out
-     * on headings, lists and quotes as well as paragraphs. The Chinese text
-     * arrives through the commit path, like a real IME result. */
-    static const char seed_unit[] = "# heading\n"
-                                    "\n"
-                                    "paragraph with words and numbers 0123456789\n"
-                                    "\n"
-                                    "- item one\n"
-                                    "- item two\n"
-                                    "\n"
-                                    "> quoted line\n"
-                                    "\n";
-    const size_t unit_len = sizeof(seed_unit) - 1;
-    const size_t target = 8192;
-    char *seed = (char *)malloc(target + unit_len + 1);
-    if (!seed) {
-        app_release_all();
-        CoUninitialize();
-        return 2;
-    }
-    size_t seed_len = 0;
-    while (seed_len + unit_len <= target) {
-        memcpy(seed + seed_len, seed_unit, unit_len);
-        seed_len += unit_len;
-    }
-
-    xie_editor ed;
-    xie_ed_init(&ed, g.dw_factory, g.fmt_body);
-    xie_ed_set_text(&ed, seed, seed_len);
-    xie_ed_viewport(&ed, 700.0f, 400.0f);
-
-    static const WCHAR *const words[] = {L"\u4E2D\u6587", L"\u8F93\u5165", L"\u6D4B\u8BD5",
-                                         L"\u597D"};
-    const unsigned long long leak_budget = 8ull * 1024ull * 1024ull;
-
-    double start = open_now_ms();
-    double last_reset = start;
-    double next_sample = start;
-    unsigned long long baseline = 0, peak = 0;
-    unsigned long long handles_before = soak_handle_count();
-    unsigned long long handles_warm = handles_before;
-    unsigned long long cycles = 0, commits = 0, cancels = 0, resets = 0;
-    unsigned int rng = 0x2545F491u ^ (unsigned int)GetCurrentProcessId();
-    int rc = 0;
-
-    for (;;) {
-        double now = open_now_ms();
-        if (now - start >= seconds * 1000.0) break;
-
-        /* Keep the document bounded: committing for ten minutes would
-         * otherwise make the buffer (and the history) grow with time and hide
-         * a leak. Reset between cycles, never while composing. */
-        if (now - last_reset >= 2000.0) {
-            xie_ed_set_text(&ed, seed, seed_len);
-            xie_ed_viewport(&ed, 700.0f, 400.0f);
-            last_reset = now;
-            resets++;
-        }
-
-        unsigned int x = rng;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        rng = x;
-
-        size_t nlines = xie_ed_line_count(&ed);
-        if (nlines == 0) {
-            printf("ime soak FAIL: the editor lost its lines\n");
-            rc = 1;
-            break;
-        }
-        size_t start_offset = 0, line_len = 0;
-        xie_ed_line_span(&ed, (size_t)(x >> 8) % nlines, &start_offset, &line_len);
-        ed.caret = ed.anchor = start_offset; /* a line start is a code point boundary */
-        ed.pref_x = -1.0f;
-        if (x & 1) xie_ed_wheel(&ed, (x & 2) ? 1.0f : -1.0f);
-        xie_ed_prepare_view(&ed);
-
-        size_t before_len = ed.buf.len;
-        unsigned int before_fp = xie_doc_fingerprint(ed.buf.data ? ed.buf.data : "", ed.buf.len);
-
-        xie_ed_ime_start(&ed);
-        if (!xie_ed_composing(&ed)) {
-            printf("ime soak FAIL: composition did not start\n");
-            rc = 1;
-            break;
-        }
-
-        UINT32 ncomp = 1 + (x >> 8) % 8;
-        WCHAR comp[8];
-        for (UINT32 k = 0; k < ncomp; k++) comp[k] = (WCHAR)(L'a' + ((x >> ((k * 3) % 16)) % 26));
-
-        int bad = 0;
-        const char *why = "";
-        float bad_x = 0.0f, bad_y = 0.0f, bad_h = 0.0f;
-        UINT32 bad_at = 0, bad_k = 0;
-        for (UINT32 k = 1; k <= ncomp && !bad; k++) {
-            xie_ed_ime_compose(&ed, comp, k);
-            if (!xie_ed_composing(&ed)) {
-                bad = 1;
-                why = "composition ended early";
-                bad_k = k;
-            }
-            if (!bad && ed.buf.len != before_len) {
-                bad = 1;
-                why = "composition changed the buffer length";
-                bad_k = k;
-            }
-            if (!bad &&
-                xie_doc_fingerprint(ed.buf.data ? ed.buf.data : "", ed.buf.len) != before_fp) {
-                bad = 1;
-                why = "composition changed the buffer";
-                bad_k = k;
-            }
-            /* The candidate anchor the IME asks for is per character
-             * (IMR_QUERYCHARPOSITION, ADR-0005): x must advance with the
-             * composition and stay finite. A layout that silently failed
-             * would leave every anchor at 0, which is what this catches. */
-            float first_x = 0.0f, prev_x = 0.0f;
-            for (UINT32 at = 0; at <= k && !bad; at++) {
-                float px = 0.0f, py = 0.0f, ph = 0.0f;
-                xie_ed_composition_point(&ed, at, &px, &py, &ph);
-                if (!(px >= -2.0f && px <= 5000.0f) || !(py >= -64.0f && py <= 100000.0f) ||
-                    !(ph > 0.0f && ph <= 200.0f)) {
-                    bad = 1;
-                    why = "composition geometry is out of range";
-                    bad_at = at;
-                    bad_k = k;
-                    bad_x = px;
-                    bad_y = py;
-                    bad_h = ph;
-                } else if (at == 0) {
-                    first_x = px;
-                } else if (px < prev_x - 0.5f) {
-                    bad = 1;
-                    why = "composition anchor moves backwards";
-                    bad_at = at;
-                    bad_k = k;
-                    bad_x = px;
-                }
-                prev_x = px;
-            }
-            if (!bad && k >= 2 && prev_x <= first_x) {
-                bad = 1;
-                why = "composition anchor does not advance with the string";
-                bad_at = k;
-                bad_k = k;
-                bad_x = prev_x;
-            }
-        }
-        if (bad) {
-            printf("ime soak FAIL: %s at cycle %llu (k=%u at=%u x=%.2f y=%.2f h=%.2f)\n", why,
-                   cycles, bad_k, bad_at, bad_x, bad_y, bad_h);
-            rc = 1;
-            break;
-        }
-
-        if (x & 1) {
-            const WCHAR *word = words[(x >> 4) % (sizeof(words) / sizeof(words[0]))];
-            UINT32 wlen = (UINT32)wcslen(word);
-            xie_ed_ime_result(&ed, word, wlen);
-            if (xie_ed_composing(&ed) || ed.buf.len <= before_len) {
-                printf("ime soak FAIL: result did not commit\n");
-                rc = 1;
-                break;
-            }
-            commits++;
-        } else {
-            xie_ed_ime_compose(&ed, NULL, 0);
-            if (xie_ed_composing(&ed) || ed.buf.len != before_len) {
-                printf("ime soak FAIL: cancel changed the buffer\n");
-                rc = 1;
-                break;
-            }
-            cancels++;
-        }
-
-        if ((x & 7) == 0) xie_ed_prepare_view(&ed);
-        if ((x & 15) == 0) xie_ed_undo(&ed);
-        if ((x & 31) == 0) xie_ed_redo(&ed);
-        cycles++;
-
-        if (open_now_ms() >= next_sample) {
-            unsigned long long bytes = 0;
-            if (app_process_memory(&bytes, NULL) != 0) {
-                printf("ime soak FAIL: could not read process memory\n");
-                rc = 1;
-                break;
-            }
-            if (now - start >= 3000.0) {
-                if (baseline == 0) {
-                    baseline = bytes;
-                    handles_warm = soak_handle_count();
-                }
-                if (bytes > peak) peak = bytes;
-            }
-            next_sample = open_now_ms() + 250.0;
-        }
-    }
-
-    if (xie_ed_composing(&ed)) xie_ed_ime_compose(&ed, NULL, 0);
-
-    double elapsed = (open_now_ms() - start) / 1000.0;
-    unsigned long long handles_after = soak_handle_count();
-
-    if (rc == 0) {
-        if (baseline == 0 || peak == 0) {
-            printf("ime soak FAIL: the run was too short to sample memory after warm-up\n");
-            rc = 1;
-        } else if (peak - baseline > leak_budget) {
-            rc = 1;
-        } else if (handles_after > handles_warm + 4) {
-            rc = 1;
-        }
-    }
-
-    if (rc == 0) {
-        printf("ime soak: %.1f s, %llu cycles (%llu commits, %llu cancels, %llu resets)\n", elapsed,
-               cycles, commits, cancels, resets);
-        printf("ime soak: private baseline %.1f MB, peak %.1f MB; handles %llu -> %llu\n",
-               (double)baseline / (1024.0 * 1024.0), (double)peak / (1024.0 * 1024.0),
-               handles_before, handles_after);
-        printf("ime soak OK\n");
-    } else {
-        printf(
-            "ime soak FAIL: %.1f s, %llu cycles, private %.1f -> %.1f MB, handles %llu -> %llu\n",
-            elapsed, cycles, (double)baseline / (1024.0 * 1024.0), (double)peak / (1024.0 * 1024.0),
-            handles_before, handles_after);
-    }
-
-    xie_ed_free(&ed);
-    free(seed);
+    int rc = xie_ed_ime_soak(seconds, g.dw_factory, g.fmt_body);
     app_release_all();
     CoUninitialize();
     return rc;
 }
-
 /* The open path also records the file in the recent list (an INI rewrite) and
  * rebuilds the File menu before it can be considered done (ADR-0015). Time the
  * INI half here so the printed open number is the real user cost; the menu

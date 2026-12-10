@@ -219,4 +219,11 @@ int xie_ed_selftest(void);
  * the bench harness, which reads the exit code. */
 int xie_ed_bench(IDWriteFactory *dw, IDWriteTextFormat *fmt); /* test seam */
 
+/* Headless IME/composition soak (SPEC §3): drives the composition pipeline for
+ * `seconds` on the given DWrite factory and checks that the buffer is untouched
+ * until commit, that the per-character candidate anchor advances, and that
+ * private memory and handles stay flat. Called by xie_ime_soak, which owns the
+ * device stack; the editor half lives here next to the other editor harness. */
+int xie_ed_ime_soak(double seconds, IDWriteFactory *dw, IDWriteTextFormat *fmt);
+
 #endif /* XIE_UI_EDITOR_H */
