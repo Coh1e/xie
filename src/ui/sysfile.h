@@ -47,4 +47,9 @@ int xie_sys_write_atomic(const WCHAR *path, const char *bytes, size_t n, DWORD *
 /* File-name part of a path, for the title bar. */
 const WCHAR *xie_sys_base_name(const WCHAR *path);
 
+/* 1 when `path`'s file name is one of xie_sys_write_atomic's scratch files.
+ * They appear and disappear beside a note on every save, and a watcher must not
+ * mistake them for vault changes (ADR-0014). */
+int xie_sys_is_temp_name(const WCHAR *path);
+
 #endif /* XIE_UI_SYSFILE_H */

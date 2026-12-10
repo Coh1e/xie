@@ -4,6 +4,7 @@
 #include "compat.h"
 #include "com_guids.h"
 #include "editor.h"
+#include "panels.h"
 #include "preview.h"
 #include "settings.h"
 #include "sysfile.h"
@@ -19,7 +20,7 @@
 
 #define XIE_CLASS_NAME L"XieMainWindow"
 #define XIE_SIDEBAR_W 240.0f
-#define XIE_PANEL_H 168.0f
+#define XIE_PANEL_H 220.0f
 #define XIE_TEXT_X 40.0f
 #define XIE_TEXT_Y 32.0f
 #define XIE_CONTENT_X (XIE_SIDEBAR_W + XIE_TEXT_X)
@@ -50,10 +51,11 @@ typedef struct {
     IDWriteTextFormat *fmt_debug;
     IDWriteTextFormat *fmt_tree;
     xie_editor ed;
-    xie_preview pv;   /* read-only preview over the same text (ADR-0012) */
-    int preview_on;   /* Ctrl+E: the middle area shows the preview, not source */
-    xie_document doc; /* the open file: path, style, dirty flag (ADR-0008) */
-    xie_tree *tree;   /* vault sidebar; NULL in headless --smoke frames */
+    xie_preview pv;     /* read-only preview over the same text (ADR-0012) */
+    int preview_on;     /* Ctrl+E: the middle area shows the preview, not source */
+    xie_document doc;   /* the open file: path, style, dirty flag (ADR-0008) */
+    xie_tree *tree;     /* vault sidebar; NULL in headless --smoke frames */
+    xie_panels *panels; /* backlink panel + Ctrl+P (ADR-0014) */
     xie_settings settings;
     WCHAR settings_path[XIE_PATH_MAX];
     int headless; /* --smoke/--bench/--shot: no settings, no worker */
@@ -289,6 +291,7 @@ static void app_layout_viewport(void)
         if (sidebar_h < 80.0f) sidebar_h = 80.0f;
         xie_tree_viewport(g.tree, XIE_SIDEBAR_W, sidebar_h);
     }
+    xie_panels_viewport(g.panels, XIE_SIDEBAR_W, XIE_PANEL_H);
 }
 
 /* ------------------------------------------------------------- sidebar */
@@ -305,63 +308,28 @@ static void app_fill_rect(ID2D1RenderTarget *rt, float left, float top, float ri
     ID2D1RenderTarget_FillRectangle(rt, &r, brush);
 }
 
-static void app_draw_text(ID2D1RenderTarget *rt, const wchar_t *text, float left, float top,
-                          float right, float bottom, ID2D1Brush *brush)
-{
-    if (!g.fmt_tree || !text || !brush || right <= left || bottom <= top) return;
-    D2D1_RECT_F r;
-    r.left = left;
-    r.top = top;
-    r.right = right;
-    r.bottom = bottom;
-    ID2D1RenderTarget_DrawText(rt, text, (UINT32)wcslen(text), g.fmt_tree, &r, brush,
-                               D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-}
-
-/* The backlink panel is a placeholder until the index lands (issue #8). Its
- * one job in this milestone is the outside-file rule: a file opened from
- * outside the vault says so instead of silently showing an empty panel. */
-static void app_paint_backlinks(ID2D1RenderTarget *rt, const xie_palette *pal, const xie_tree *tree,
-                                const wchar_t *doc_path, float client_h)
-{
-    float top = client_h - XIE_PANEL_H;
-    app_fill_rect(rt, 0.0f, top, XIE_SIDEBAR_W, top + 1.0f, (ID2D1Brush *)pal->rule);
-    app_draw_text(rt, L"\u5165\u94FE", 12.0f, top + 9.0f, XIE_SIDEBAR_W - 12.0f, top + 29.0f,
-                  (ID2D1Brush *)pal->muted);
-
-    const wchar_t *message = NULL;
-    if (doc_path) {
-        if (!tree || !xie_tree_has_root(tree)) {
-            message = L"\u672A\u9009\u62E9\u7B14\u8BB0\u6839"; /* 未选择笔记根 */
-        } else if (xie_tree_root_error(tree)) {
-            message = L"\u7B14\u8BB0\u6839\u4E0D\u53EF\u7528"; /* 笔记根不可用 */
-        } else if (!xie_tree_current_inside(tree)) {
-            message = L"\u4E0D\u5728\u7B14\u8BB0\u6839\u5185"; /* 不在笔记根内 */
-        }
-    }
-    if (message) {
-        app_draw_text(rt, message, 12.0f, top + 36.0f, XIE_SIDEBAR_W - 12.0f, top + 56.0f,
-                      (ID2D1Brush *)pal->text);
-    }
-}
-
 /* One sidebar for the window and --shot: the two used to be a copied block and
- * drifted (the shot did not say "no root" at all). */
+ * drifted (the shot did not say "no root" at all). The bottom area belongs to
+ * the backlink panel (src/ui/panels.c); window.c only places it. */
 static void app_paint_sidebar(ID2D1RenderTarget *rt, const xie_palette *pal, xie_tree *tree,
-                              const wchar_t *doc_path, float client_h)
+                              xie_panels *panels, float client_h)
 {
     app_fill_rect(rt, 0.0f, 0.0f, XIE_SIDEBAR_W, client_h, (ID2D1Brush *)pal->code_bg);
     if (tree) {
         xie_tree_paint(tree, rt, pal, g.fmt_tree, 0.0f, 0.0f, XIE_SIDEBAR_W,
                        client_h - XIE_PANEL_H);
     }
-    app_paint_backlinks(rt, pal, tree, doc_path, client_h);
+    xie_panels_paint(panels, rt, pal, g.fmt_tree, 0.0f, client_h - XIE_PANEL_H, XIE_SIDEBAR_W,
+                     XIE_PANEL_H);
     app_fill_rect(rt, XIE_SIDEBAR_W, 0.0f, XIE_SIDEBAR_W + 1.0f, client_h, (ID2D1Brush *)pal->rule);
 }
 
 static void app_update_tree_current(void)
 {
     if (g.tree) xie_tree_set_current(g.tree, g.doc.path);
+    /* The backlink panel shows the same document; one call site so the two
+     * cannot disagree about which file is open. */
+    if (g.panels) xie_panels_set_current(g.panels, g.doc.path);
 }
 
 /* The collapse set is state the user made; persist it whenever a directory is
@@ -425,12 +393,18 @@ static void app_paint(HWND hwnd)
         GetClientRect(hwnd, &rc);
         float client_h = (float)(rc.bottom - rc.top) / g.scale;
 
-        app_paint_sidebar(rt, &g.pal, g.tree, g.doc.path, client_h);
+        app_paint_sidebar(rt, &g.pal, g.tree, g.panels, client_h);
 
         if (g.preview_on)
             xie_pv_paint(&g.pv, rt, &g.pal, XIE_CONTENT_X, XIE_TEXT_Y);
         else
             xie_ed_paint(&g.ed, rt, &g.pal, XIE_CONTENT_X, XIE_TEXT_Y);
+
+        /* The Ctrl+P palette floats over the content area. */
+        if (g.panels && xie_panels_quick_active(g.panels)) {
+            xie_panels_quick_paint(g.panels, rt, &g.pal, g.fmt_tree, g.dw_factory, XIE_CONTENT_X,
+                                   XIE_TEXT_Y, g.ed.view_w, g.ed.view_h);
+        }
 
         if (g_debug) app_paint_debug(rt);
 
@@ -541,6 +515,9 @@ static void app_choose_vault(void)
         return;
     }
 
+    /* The index root follows the tree root: one vault, one key space. */
+    xie_panels_set_root(g.panels, path);
+
     if (same) {
         app_apply_collapsed_from_settings();
     } else {
@@ -566,10 +543,14 @@ static void app_start_vault(void)
     }
 
     g.tree = xie_tree_create(g.hwnd);
+    g.panels = xie_panels_create(g.hwnd);
     if (!g.tree) return;
 
     if (g.settings.root && g.settings.root[0]) {
         int ok = xie_tree_set_root(g.tree, g.settings.root) == 0;
+        /* The panel reports a missing root itself ("笔记根不可用"), so it is
+         * told the same path whether or not the tree could open it. */
+        xie_panels_set_root(g.panels, g.settings.root);
         app_apply_collapsed_from_settings();
         if (!ok) PostMessageW(g.hwnd, XIE_WM_CHOOSE_VAULT, 0, 0);
     } else {
@@ -637,6 +618,25 @@ static void app_cmd_open(void)
     WCHAR path[XIE_PATH_MAX];
     if (!xie_sys_open_dialog(g.hwnd, path, XIE_PATH_MAX)) return;
     app_open_path(path);
+}
+
+/* A backlink panel row was clicked: open its file (or stay in this one) and put
+ * the caret on the link or the referencing line. Re-opening the document that
+ * is already open would reload it from disk and throw away unsaved edits, so
+ * that case only moves the caret. */
+static void app_panel_open(const WCHAR *target, size_t offset)
+{
+    if (!target || !*target) return;
+
+    if (g.doc.path && _wcsicmp(g.doc.path, target) == 0) {
+        xie_ed_caret_to(&g.ed, offset);
+        InvalidateRect(g.hwnd, NULL, FALSE);
+        return;
+    }
+    if (app_open_path(target) != 0) return;
+    xie_ed_caret_to(&g.ed, offset);
+    if (g.preview_on) app_sync_preview_to_editor();
+    InvalidateRect(g.hwnd, NULL, FALSE);
 }
 
 /* Ask what to do about an external change. Returns the user's choice;
@@ -709,6 +709,13 @@ static int app_write_path(const WCHAR *path)
         state.fingerprint = xie_doc_fingerprint(out.data ? out.data : "", out.len);
         app_note_written(&g.doc, &g.ed, state);
         app_refresh_title();
+
+        /* The index is a view of what was saved: hand it the decoded text so
+         * the panel shows this save without waiting for a disk read. */
+        size_t text_len = 0;
+        const char *saved = xie_ed_text(&g.ed, &text_len);
+        xie_panels_note_saved(g.panels, path, saved, text_len);
+
         app_update_tree_current();
         /* ADR-0004: the tree refreshes immediately after our own save; the
          * watcher would notice it too, but a save should not wait 300 ms. */
@@ -874,6 +881,38 @@ static void ime_read(HWND hwnd, LPARAM flags)
     ImmReleaseContext(hwnd, himc);
 }
 
+/* The same two strings, delivered to the palette's query instead of the
+ * document (Ctrl+P has to find notes by their Chinese names). */
+static void ime_read_palette(HWND hwnd, LPARAM flags)
+{
+    HIMC himc = ImmGetContext(hwnd);
+    if (!himc) return;
+
+    WCHAR buf[XIE_COMP_MAX];
+
+    if ((flags & GCS_RESULTSTR) != 0) {
+        LONG bytes = ImmGetCompositionStringW(himc, GCS_RESULTSTR, buf,
+                                              (DWORD)(sizeof(buf) - sizeof(WCHAR)));
+        if (bytes > 0) {
+            UINT32 n = (UINT32)(bytes / (LONG)sizeof(WCHAR));
+            buf[n] = 0;
+            xie_panels_quick_ime_result(g.panels, buf, n);
+        }
+    }
+
+    if ((flags & GCS_COMPSTR) != 0) {
+        LONG bytes =
+            ImmGetCompositionStringW(himc, GCS_COMPSTR, buf, (DWORD)(sizeof(buf) - sizeof(WCHAR)));
+        if (bytes >= 0) {
+            UINT32 n = (UINT32)(bytes / (LONG)sizeof(WCHAR));
+            buf[n] = 0;
+            xie_panels_quick_ime_compose(g.panels, buf, n);
+        }
+    }
+
+    ImmReleaseContext(hwnd, himc);
+}
+
 /* Anchor both the (hidden) composition window and the candidate window at the
  * caret. Microsoft Pinyin ignores the candidate form when the composition
  * window has never been placed, which leaves the candidate strip floating.
@@ -881,14 +920,21 @@ static void ime_read(HWND hwnd, LPARAM flags)
  * without the flag this recurses until the stack dies. */
 static int g_in_ime_sync;
 
-/* Screen rect of the caret (plus calibration offsets), in pixels. */
+/* Screen rect of the caret (plus calibration offsets), in pixels. While the
+ * palette is open it owns the composition, so the candidate window follows the
+ * palette's query caret instead of the document's. */
 static void ime_anchor(HWND hwnd, POINT *origin, RECT *rect)
 {
     float cx, cy, ch;
-    xie_ed_caret_metrics(&g.ed, &cx, &cy, &ch);
+    if (g.panels && xie_panels_quick_active(g.panels)) {
+        xie_panels_quick_caret(g.panels, &cx, &cy, &ch);
+    } else {
+        xie_ed_caret_metrics(&g.ed, &cx, &cy, &ch);
+        cy -= g.ed.scroll;
+    }
 
     origin->x = (LONG)((XIE_CONTENT_X + cx) * g.scale) + (LONG)(g_cand_dx * g.scale);
-    origin->y = (LONG)((XIE_TEXT_Y + cy - g.ed.scroll) * g.scale) + (LONG)(g_cand_dy * g.scale);
+    origin->y = (LONG)((XIE_TEXT_Y + cy) * g.scale) + (LONG)(g_cand_dy * g.scale);
     ClientToScreen(hwnd, origin);
 
     rect->left = origin->x;
@@ -994,11 +1040,19 @@ static void app_paint_debug(ID2D1RenderTarget *rt)
 static BOOL ime_query_char_position(IMECHARPOSITION *info)
 {
     float x, y, h;
-    xie_ed_composition_point(&g.ed, info->dwCharPos, &x, &y, &h);
+    if (g.panels && xie_panels_quick_active(g.panels)) {
+        /* The palette draws its composition as one run; each character is one
+         * advance further right. */
+        xie_panels_quick_caret(g.panels, &x, &y, &h);
+        x += (float)info->dwCharPos * (h > 0.0f ? h * 0.7f : 8.0f);
+    } else {
+        xie_ed_composition_point(&g.ed, info->dwCharPos, &x, &y, &h);
+        y -= g.ed.scroll;
+    }
 
     POINT pt;
     pt.x = (LONG)((XIE_CONTENT_X + x) * g.scale) + (LONG)(g_cand_dx * g.scale);
-    pt.y = (LONG)((XIE_TEXT_Y + y - g.ed.scroll) * g.scale) + (LONG)(g_cand_dy * g.scale);
+    pt.y = (LONG)((XIE_TEXT_Y + y) * g.scale) + (LONG)(g_cand_dy * g.scale);
     ClientToScreen(g.hwnd, &pt);
 
     info->pt = pt;
@@ -1053,6 +1107,12 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             app_update_tree_current();
             InvalidateRect(hwnd, NULL, FALSE);
         }
+        return 0;
+
+    case XIE_WM_PANELS_READY:
+        /* The background index moved: rebuild the rows and repaint. Polling
+         * also refreshes the palette's matches while it is open. */
+        if (g.panels && xie_panels_poll(g.panels)) InvalidateRect(hwnd, NULL, FALSE);
         return 0;
 
     case XIE_WM_CHOOSE_VAULT:
@@ -1127,6 +1187,25 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         }
+        /* The palette owns the keyboard while it is open: every key either
+         * drives it or is swallowed, so nothing leaks into the editor behind
+         * it. While the IME composes, only Esc is ours (closing the palette);
+         * the rest belongs to the composition. */
+        if (g.panels && xie_panels_quick_active(g.panels)) {
+            xie_quick_result result = XIE_QUICK_NONE;
+            if (!xie_panels_quick_composing(g.panels) || wp == VK_ESCAPE) {
+                result = xie_panels_quick_key(g.panels, (UINT)wp);
+            }
+            if (result == XIE_QUICK_ACCEPT) {
+                WCHAR target[XIE_PATH_MAX];
+                if (xie_panels_quick_choice(g.panels, target, XIE_PATH_MAX)) {
+                    xie_panels_quick_close(g.panels);
+                    if (app_open_path(target) == 0 && g.preview_on) app_sync_preview_to_editor();
+                }
+            }
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
         if (xie_ed_composing(&g.ed)) {
             /* Alt+arrows calibrate the IME anchor while composing. */
             if (g_debug && (GetKeyState(VK_MENU) & 0x8000) != 0) {
@@ -1159,6 +1238,13 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         int ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+
+        /* Ctrl+P: jump to a note by name. It needs a vault to search; with no
+         * root the key does nothing (the panel already says why). */
+        if (ctrl && wp == 'P') {
+            if (xie_panels_quick_open(g.panels)) InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
 
         /* Ctrl+E switches the middle area between source and preview. It is
          * ignored while an IME composition is active: the composition owns the
@@ -1227,6 +1313,11 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     case WM_CHAR:
+        if (g.panels && xie_panels_quick_active(g.panels)) {
+            xie_panels_quick_char(g.panels, (WCHAR)wp);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
         if (g.preview_on) return 0; /* read-only view */
         if (xie_ed_composing(&g.ed)) return 0;
         xie_ed_char(&g.ed, (WCHAR)wp);
@@ -1239,6 +1330,19 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         float x = (float)GET_X_LPARAM(lp) / g.scale;
         float y = (float)GET_Y_LPARAM(lp) / g.scale;
         if (app_sidebar_at(x)) {
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            float panel_top = (float)(rc.bottom - rc.top) / g.scale - XIE_PANEL_H;
+            if (y >= panel_top) {
+                WCHAR target[XIE_PATH_MAX];
+                size_t offset = 0;
+                if (g.panels &&
+                    xie_panels_click(g.panels, x, y - panel_top, target, XIE_PATH_MAX, &offset)) {
+                    app_panel_open(target, offset);
+                }
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
             if (app_tree_click(x, y)) {
                 InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
@@ -1274,8 +1378,19 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         cursor.x = GET_X_LPARAM(lp);
         cursor.y = GET_Y_LPARAM(lp);
         ScreenToClient(hwnd, &cursor);
-        if (g.tree && app_sidebar_at((float)cursor.x / g.scale)) {
-            if (xie_tree_wheel(g.tree, (float)delta / 120.0f)) {
+        /* The sidebar only owns the wheel when it has something to scroll; a
+         * headless frame has neither tree nor panel, so the content scrolls. */
+        if ((g.tree || g.panels) && app_sidebar_at((float)cursor.x / g.scale)) {
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            float panel_top = (float)(rc.bottom - rc.top) / g.scale - XIE_PANEL_H;
+            if (g.panels && (float)cursor.y / g.scale >= panel_top) {
+                if (xie_panels_wheel(g.panels, (float)delta / 120.0f)) {
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
+                return 0;
+            }
+            if (g.tree && xie_tree_wheel(g.tree, (float)delta / 120.0f)) {
                 InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
@@ -1312,6 +1427,12 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_IME_STARTCOMPOSITION:
         if (g.preview_on) return 0;
+        if (g.panels && xie_panels_quick_active(g.panels)) {
+            xie_panels_quick_ime_start(g.panels);
+            ime_sync(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
         xie_ed_ime_start(&g.ed);
         ime_sync(hwnd);
         InvalidateRect(hwnd, NULL, FALSE);
@@ -1319,6 +1440,12 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_IME_COMPOSITION:
         if (g.preview_on) return 0;
+        if (g.panels && xie_panels_quick_active(g.panels)) {
+            ime_read_palette(hwnd, lp);
+            ime_sync(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
         ime_read(hwnd, lp);
         app_sync_dirty();
         ime_sync(hwnd);
@@ -1362,7 +1489,11 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 pt.x = x;
                 pt.y = y;
                 ScreenToClient(hwnd, &pt);
-                if (app_sidebar_at((float)pt.x / g.scale)) {
+                RECT rc;
+                GetClientRect(hwnd, &rc);
+                float panel_top = (float)(rc.bottom - rc.top) / g.scale - XIE_PANEL_H;
+                /* The panel has no context menu; only the tree does. */
+                if (app_sidebar_at((float)pt.x / g.scale) && (float)pt.y / g.scale < panel_top) {
                     app_tree_menu(x, y);
                     return 0;
                 }
@@ -1374,6 +1505,8 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         KillTimer(hwnd, XIE_TIMER_CARET);
         xie_tree_destroy(g.tree);
         g.tree = NULL;
+        xie_panels_destroy(g.panels);
+        g.panels = NULL;
         xie_settings_free(&g.settings);
         app_release_all();
         PostQuitMessage(0);
@@ -3167,6 +3300,379 @@ static int xie_smoke_preview(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     return rc;
 }
 
+/* ------------------------------------------------------------ panel smoke */
+
+/* A panel row with exactly this text, or NULL. */
+static const xie_panel_row *smoke_panel_row(xie_panels *panels, xie_panel_row_kind kind,
+                                            const wchar_t *text)
+{
+    for (size_t i = 0; i < xie_panels_row_count(panels); i++) {
+        const xie_panel_row *row = xie_panels_row_at(panels, i);
+        if (row->kind == kind && row->text && wcscmp(row->text, text) == 0) return row;
+    }
+    return NULL;
+}
+
+static size_t smoke_panel_rows_of(xie_panels *panels, xie_panel_row_kind kind)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < xie_panels_row_count(panels); i++) {
+        if (xie_panels_row_at(panels, i)->kind == kind) n++;
+    }
+    return n;
+}
+
+static const wchar_t *smoke_panel_row_text(xie_panels *panels, xie_panel_row_kind kind, size_t nth)
+{
+    for (size_t i = 0; i < xie_panels_row_count(panels); i++) {
+        const xie_panel_row *row = xie_panels_row_at(panels, i);
+        if (row->kind != kind) continue;
+        if (nth == 0) return row->text;
+        nth--;
+    }
+    return NULL;
+}
+
+static int smoke_path_ends_with(const wchar_t *path, const wchar_t *suffix)
+{
+    size_t a = wcslen(path);
+    size_t b = wcslen(suffix);
+    return a >= b && wcscmp(path + a - b, suffix) == 0;
+}
+
+/* Poll the index until the target note lists `want` backlinks (or the safety
+ * net expires; real latency is --bench's business). */
+static int smoke_panels_wait(xie_panels *panels, const wchar_t *target, size_t want)
+{
+    ULONGLONG start = GetTickCount64();
+    for (;;) {
+        if (xie_panels_poll(panels)) xie_panels_set_current(panels, target);
+        if (smoke_panel_rows_of(panels, XIE_PANEL_BACKLINK) == want) return 1;
+        if (GetTickCount64() - start > XIE_SMOKE_TREE_TIMEOUT) {
+            printf("panels smoke: %zu backlinks, want %zu (%llu ms)\n",
+                   smoke_panel_rows_of(panels, XIE_PANEL_BACKLINK), want,
+                   (unsigned long long)(GetTickCount64() - start));
+            return 0;
+        }
+        Sleep(10);
+    }
+}
+
+/* Ticket #8's acceptance criteria, on a scratch vault:
+ *   - a note referenced from three places lists all three, with the line each
+ *     reference sits on;
+ *   - two files with the same key are a collision, and every reference to that
+ *     key is unresolved;
+ *   - two typed characters in Ctrl+P find a note;
+ *   - a save and a watcher event update the index without a rescan.
+ * Plus one pixel probe per paint path, so a panel that draws nothing fails. */
+static int xie_smoke_panels(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    WCHAR root[MAX_PATH];
+    if (app_scratch_path(root, MAX_PATH, L"xie-smoke-links") != 0) return 0;
+    smoke_rmtree(root);
+    if (smoke_mkdir(root) != 0) return 1;
+
+    static const struct {
+        const wchar_t *name;
+        const char *text;
+    } files[] = {
+        {L"target.md", "# target\n\nno links here\n"},
+        {L"a.md", "one [[target]] two\n"},
+        {L"b.md", "see [[target]] here\n"},
+        {L"c.md", "[[TARGET]]\n"},
+        {L"solo.md", "solo\n"},
+        {L"\u5FEB\u6377.md", "short\n"},
+        {L"qwerty.md", "q\n"},
+        {L"zq.md", "q\n"},
+        {L"one\\dup.md", "[[solo]]\n"},
+        {L"two\\dup.md", "nothing\n"},
+        {L"hub.md", "[[solo]] [[missing]] [[dup]]\n"},
+    };
+
+    int rc = 0;
+    if (smoke_mkdirs(root, L"one") != 0 || smoke_mkdirs(root, L"two") != 0) rc = 2;
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]) && rc == 0; i++) {
+        WCHAR path[MAX_PATH];
+        if (smoke_join(root, files[i].name, path, MAX_PATH) != 0 ||
+            smoke_put(path, files[i].text, strlen(files[i].text)) != 0) {
+            rc = 2;
+        }
+    }
+
+    WCHAR target[MAX_PATH];
+    WCHAR hub[MAX_PATH];
+    WCHAR dup[MAX_PATH];
+    WCHAR a_path[MAX_PATH];
+    if (rc == 0) {
+        if (smoke_join(root, L"target.md", target, MAX_PATH) != 0 ||
+            smoke_join(root, L"hub.md", hub, MAX_PATH) != 0 ||
+            smoke_join(root, L"one\\dup.md", dup, MAX_PATH) != 0 ||
+            smoke_join(root, L"a.md", a_path, MAX_PATH) != 0) {
+            rc = 3;
+        }
+    }
+
+    xie_panels *panels = NULL;
+    if (rc == 0) {
+        panels = xie_panels_create(NULL);
+        if (!panels) rc = 4;
+    }
+    if (rc == 0 && xie_panels_load_sync(panels, root) != 0) rc = 5;
+
+    /* --- criterion 1: three references, three context lines ---------------- */
+    if (rc == 0) {
+        if (!xie_panels_set_current(panels, target)) rc = 10;
+    }
+    if (rc == 0) {
+        if (!smoke_panel_row(panels, XIE_PANEL_HEAD, L"\u5165\u94FE (3)")) rc = 11;
+        if (smoke_panel_rows_of(panels, XIE_PANEL_BACKLINK) != 3) rc = 11;
+        const wchar_t *first = smoke_panel_row_text(panels, XIE_PANEL_BACKLINK, 0);
+        const wchar_t *second = smoke_panel_row_text(panels, XIE_PANEL_BACKLINK, 1);
+        const wchar_t *third = smoke_panel_row_text(panels, XIE_PANEL_BACKLINK, 2);
+        if (!first || wcscmp(first, L"a.md") != 0) rc = 12;
+        if (!second || wcscmp(second, L"b.md") != 0) rc = 12;
+        if (!third || wcscmp(third, L"c.md") != 0) rc = 12;
+        /* Each reference's context line, verbatim. */
+        if (!smoke_panel_row(panels, XIE_PANEL_CONTEXT, L"one [[target]] two")) rc = 13;
+        if (!smoke_panel_row(panels, XIE_PANEL_CONTEXT, L"see [[target]] here")) rc = 13;
+        if (!smoke_panel_row(panels, XIE_PANEL_CONTEXT, L"[[TARGET]]")) rc = 13;
+        /* The row opens the referencing file at the link, not at byte 0. */
+        const xie_panel_row *in_a = smoke_panel_row(panels, XIE_PANEL_BACKLINK, L"a.md");
+        if (!in_a || !in_a->rel || wcscmp(in_a->rel, L"a.md") != 0 || in_a->offset != 4) rc = 14;
+        if (!smoke_panel_row(panels, XIE_PANEL_HEAD, L"\u51FA\u94FE (0)")) rc = 15;
+        if (!smoke_panel_row(panels, XIE_PANEL_HEAD, L"\u672A\u89E3\u6790 (0)")) rc = 15;
+    }
+
+    /* --- outgoing: one resolved, one absent, one collided ------------------ */
+    if (rc == 0 && !xie_panels_set_current(panels, hub)) rc = 20;
+    if (rc == 0) {
+        if (!smoke_panel_row(panels, XIE_PANEL_HEAD, L"\u51FA\u94FE (1)")) rc = 21;
+        const xie_panel_row *to_solo = smoke_panel_row(panels, XIE_PANEL_OUT, L"\u2192 solo");
+        if (!to_solo || !to_solo->rel || wcscmp(to_solo->rel, L"solo.md") != 0) rc = 21;
+        if (!smoke_panel_row(panels, XIE_PANEL_HEAD, L"\u672A\u89E3\u6790 (2)")) rc = 22;
+        const xie_panel_row *missing =
+            smoke_panel_row(panels, XIE_PANEL_UNRESOLVED, L"\u2192 missing  \u672A\u89E3\u6790");
+        if (!missing || missing->offset != 9) rc = 22; /* jumps to the link itself */
+        if (!smoke_panel_row(panels, XIE_PANEL_UNRESOLVED,
+                             L"\u2192 dup  \u952E\u51B2\u7A81\uFF08"
+                             L"2 \u4E2A\u6587\u4EF6\uFF09")) {
+            rc = 23;
+        }
+    }
+
+    /* --- criterion 2: same key in two files is a collision ----------------- */
+    if (rc == 0 && !xie_panels_set_current(panels, dup)) rc = 30;
+    if (rc == 0) {
+        if (!smoke_panel_row(panels, XIE_PANEL_HEAD, L"\u952E\u51B2\u7A81")) rc = 31;
+        if (!smoke_panel_row(panels, XIE_PANEL_WARN, L"dup\uFF1A2 \u4E2A\u6587\u4EF6")) rc = 31;
+        if (!smoke_panel_row(panels, XIE_PANEL_WARN, L"one\\dup.md")) rc = 31;
+        if (!smoke_panel_row(panels, XIE_PANEL_WARN, L"two\\dup.md")) rc = 31;
+        /* The one reference to the conflicted key (from hub.md) is unresolved,
+         * and it is listed with its context line rather than as a backlink. */
+        if (!smoke_panel_row(panels, XIE_PANEL_HEAD, L"\u672A\u89E3\u6790 (1)")) rc = 32;
+        if (smoke_panel_rows_of(panels, XIE_PANEL_BACKLINK) != 0) rc = 32;
+        if (!smoke_panel_row(panels, XIE_PANEL_CONTEXT, L"[[solo]] [[missing]] [[dup]]")) rc = 33;
+        /* This note's own links are still classified. */
+        if (!smoke_panel_row(panels, XIE_PANEL_HEAD, L"\u51FA\u94FE (1)")) rc = 34;
+    }
+
+    /* --- a save updates the index from the editor's text ------------------- */
+    if (rc == 0 && !xie_panels_set_current(panels, target)) rc = 35;
+    if (rc == 0) {
+        static const char edited[] = "one [[target]] two [[target]] three\n";
+        xie_panels_note_saved(panels, a_path, edited, sizeof(edited) - 1);
+        if (!smoke_panel_row(panels, XIE_PANEL_HEAD, L"\u5165\u94FE (4)")) rc = 36;
+        if (smoke_panel_rows_of(panels, XIE_PANEL_BACKLINK) != 4) rc = 36;
+    }
+
+    /* --- the outside rule keeps the tree's wording ------------------------- */
+    if (rc == 0) {
+        if (xie_panels_set_current(panels, L"C:\\outside\\n.md") != 0) rc = 40;
+        if (xie_panels_current_inside(panels)) rc = 40;
+        if (!smoke_panel_row(panels, XIE_PANEL_MESSAGE, L"\u4E0D\u5728\u7B14\u8BB0\u6839\u5185"))
+            rc = 40;
+    }
+
+    /* --- the panel and the palette paint something ------------------------- */
+    if (rc == 0) {
+        offscreen off;
+        if (app_offscreen_new(320, 300, &off) != 0) {
+            app_offscreen_free(&off);
+            rc = 50;
+        } else {
+            xie_palette pal;
+            app_make_palette(off.rt, &pal);
+            xie_panels_viewport(panels, XIE_SIDEBAR_W, XIE_PANEL_H);
+            xie_panels_set_current(panels, target);
+
+            ID2D1RenderTarget_BeginDraw(off.rt);
+            ID2D1RenderTarget_Clear(off.rt, &k_bg);
+            xie_panels_paint(panels, off.rt, &pal, fmt, 0.0f, 0.0f, XIE_SIDEBAR_W, XIE_PANEL_H);
+            ID2D1RenderTarget_EndDraw(off.rt, NULL, NULL);
+
+            /* Count the text pixels, not just "some pixel is not the
+             * background": the panel's top rule alone would satisfy that. */
+            int marked = 0;
+            BYTE px[4];
+            for (int y = 2; y < (int)XIE_PANEL_H; y++) {
+                for (int x = 0; x < (int)XIE_SIDEBAR_W; x++) {
+                    if (app_pixel(off.bmp, x, y, px) != 0) continue;
+                    if (!app_pixel_is(px, &k_bg)) marked++;
+                }
+            }
+            if (marked < 200) rc = 51; /* rows at 13 DIP produce far more */
+
+            /* --- criterion 3: two characters find a note ------------------- */
+            if (rc == 0 && !xie_panels_quick_open(panels)) rc = 52;
+            if (rc == 0) {
+                WCHAR choice[XIE_PATH_MAX];
+                xie_panels_quick_char(panels, L't');
+                xie_panels_quick_char(panels, L'a');
+                if (!xie_panels_quick_choice(panels, choice, XIE_PATH_MAX) ||
+                    !smoke_path_ends_with(choice, L"\\target.md")) {
+                    rc = 52;
+                }
+                if (xie_panels_quick_key(panels, VK_RETURN) != XIE_QUICK_ACCEPT) rc = 53;
+                /* Scoring: a first-character match beats a later one, even in
+                 * a longer name (qwerty.md over zq.md). */
+                xie_panels_quick_close(panels);
+                xie_panels_quick_open(panels);
+                xie_panels_quick_char(panels, L'q');
+                if (!xie_panels_quick_choice(panels, choice, XIE_PATH_MAX) ||
+                    !smoke_path_ends_with(choice, L"\\qwerty.md"))
+                    rc = 53;
+                /* A later match in a shorter name still loses to a prefix hit. */
+                xie_panels_quick_close(panels);
+                xie_panels_quick_open(panels);
+                xie_panels_quick_char(panels, L'u');
+                if (!xie_panels_quick_choice(panels, choice, XIE_PATH_MAX) ||
+                    !smoke_path_ends_with(choice, L"\\hub.md"))
+                    rc = 53;
+                /* Equal scores fall back to path order: the two files that
+                 * share the key "dup" resolve to one first row. */
+                xie_panels_quick_close(panels);
+                xie_panels_quick_open(panels);
+                xie_panels_quick_char(panels, L'd');
+                xie_panels_quick_char(panels, L'u');
+                xie_panels_quick_char(panels, L'p');
+                if (!xie_panels_quick_choice(panels, choice, XIE_PATH_MAX) ||
+                    !smoke_path_ends_with(choice, L"\\one\\dup.md"))
+                    rc = 54;
+                /* Backspace widens the match again; Esc closes. */
+                xie_panels_quick_key(panels, VK_BACK);
+                if (xie_panels_quick_key(panels, VK_ESCAPE) != XIE_QUICK_CLOSED) rc = 55;
+                if (xie_panels_quick_active(panels)) rc = 55;
+
+                /* An IME composition is drawn inline and its committed result
+                 * becomes the query, which is how a Chinese note name is
+                 * findable at all. */
+                xie_panels_quick_open(panels);
+                xie_panels_quick_ime_start(panels);
+                xie_panels_quick_ime_compose(panels, L"kuaijie", 7);
+                if (!xie_panels_quick_composing(panels)) rc = 56;
+                xie_panels_quick_ime_result(panels, L"\u5FEB\u6377", 2);
+                if (xie_panels_quick_composing(panels)) rc = 56;
+                if (!xie_panels_quick_choice(panels, choice, XIE_PATH_MAX) ||
+                    !smoke_path_ends_with(choice, L"\\\u5FEB\u6377.md")) {
+                    rc = 56;
+                }
+                /* Cancelling a composition (Esc, handled by the IME) leaves
+                 * the committed query alone. */
+                xie_panels_quick_ime_start(panels);
+                xie_panels_quick_ime_compose(panels, L"x", 1);
+                xie_panels_quick_ime_compose(panels, NULL, 0);
+                if (xie_panels_quick_composing(panels)) rc = 57;
+                if (!xie_panels_quick_choice(panels, choice, XIE_PATH_MAX) ||
+                    !smoke_path_ends_with(choice, L"\\\u5FEB\u6377.md")) {
+                    rc = 57;
+                }
+                xie_panels_quick_close(panels);
+            }
+
+            /* The palette paints its query and matches, and records where the
+             * IME candidate window should go. */
+            if (rc == 0) {
+                xie_panels_quick_open(panels);
+                xie_panels_quick_char(panels, L't');
+                xie_panels_quick_ime_compose(panels, L"kuaijie", 7);
+                ID2D1RenderTarget_BeginDraw(off.rt);
+                ID2D1RenderTarget_Clear(off.rt, &k_bg);
+                xie_panels_quick_paint(panels, off.rt, &pal, fmt, dw, 0.0f, 0.0f, 600.0f, 300.0f);
+                ID2D1RenderTarget_EndDraw(off.rt, NULL, NULL);
+                /* Count again: the palette's border alone would pass a
+                 * "any pixel" probe. The query, its composition and a result
+                 * row are far more than this. */
+                marked = 0;
+                for (int y = 0; y < 200; y++) {
+                    for (int x = 0; x < 600; x++) {
+                        if (app_pixel(off.bmp, x, y, px) != 0) continue;
+                        if (!app_pixel_is(px, &k_bg)) marked++;
+                    }
+                }
+                if (marked < 200) rc = 58;
+                float qx = 0.0f, qy = 0.0f, qh = 0.0f;
+                xie_panels_quick_caret(panels, &qx, &qy, &qh);
+                if (qx <= 0.0f || qy <= 0.0f || qh <= 0.0f) rc = 59;
+                xie_panels_quick_close(panels);
+            }
+
+            app_release_palette(&pal);
+            app_offscreen_free(&off);
+        }
+    }
+
+    /* --- the watcher and the incremental update path ----------------------- */
+    if (rc == 0) {
+        if (xie_panels_set_root(panels, root) != 0) {
+            rc = 60;
+        } else if (!smoke_panels_wait(panels, target, 3)) {
+            rc = 61;
+        } else {
+            WCHAR added[MAX_PATH];
+            if (smoke_join(root, L"d.md", added, MAX_PATH) != 0 ||
+                smoke_put(added, "[[target]]\n", 11) != 0) {
+                rc = 62;
+            } else if (!smoke_panels_wait(panels, target, 4)) {
+                rc = 62;
+            } else if (!DeleteFileW(added) || !smoke_panels_wait(panels, target, 3)) {
+                rc = 63;
+            } else {
+                /* A content write with no name change is only visible through
+                 * FILE_NOTIFY_CHANGE_LAST_WRITE. */
+                WCHAR changed[MAX_PATH];
+                if (smoke_join(root, L"b.md", changed, MAX_PATH) != 0 ||
+                    smoke_put(changed, "no links now\n", 13) != 0) {
+                    rc = 64;
+                } else if (!smoke_panels_wait(panels, target, 2)) {
+                    rc = 64;
+                }
+            }
+        }
+    }
+
+    /* A fresh panel says what the tree says before a root is chosen. */
+    if (rc == 0) {
+        xie_panels *bare = xie_panels_create(NULL);
+        if (!bare) {
+            rc = 70;
+        } else {
+            if (xie_panels_row_count(bare) != 1 ||
+                !smoke_panel_row(bare, XIE_PANEL_MESSAGE, L"\u672A\u9009\u62E9\u7B14\u8BB0\u6839"))
+                rc = 70;
+            if (xie_panels_load_sync(bare, L"C:\\xie-no-such-root") == 0) rc = 71;
+            if (!smoke_panel_row(bare, XIE_PANEL_MESSAGE, L"\u7B14\u8BB0\u6839\u4E0D\u53EF\u7528"))
+                rc = 71;
+            xie_panels_destroy(bare);
+        }
+    }
+
+    if (panels) xie_panels_destroy(panels);
+    smoke_rmtree(root);
+    if (rc) printf("panels smoke: check %d failed\n", rc);
+    return rc;
+}
+
 /* Editor-level manual-checklist items that do not need a window: click maps to
  * a text position, the movement keys move the caret, Shift extends the
  * selection, a typed character replaces a selection, Backspace/Delete remove
@@ -3370,6 +3876,9 @@ int xie_smoke(void)
         /* Vault scan, tree model wiring, watcher debounce and outside rule. */
         if (rc == 0 && xie_smoke_tree() != 0) rc = 25;
 
+        /* Link index, backlink rows and the Ctrl+P palette (#8). */
+        if (rc == 0 && xie_smoke_panels(g.dw_factory, g.fmt_tree) != 0) rc = 26;
+
         /* Soft-wrap model (ADR-0010 slice 1): visual counts, index, resize. */
         if (rc == 0 && xie_smoke_wrap_model(g.dw_factory, g.fmt_body) != 0) rc = 18;
 
@@ -3483,8 +3992,10 @@ int xie_shot(const char *path, const xie_shot_ops *ops)
         xie_ed_init(&ed, g.dw_factory, g.fmt_body);
 
         /* The sidebar exists even when no vault is given, so a screenshot
-         * shows the first-launch empty state. */
+         * shows the first-launch empty state. The panel needs the same root to
+         * have an index to draw from. */
         xie_tree *tree = xie_tree_create(NULL);
+        xie_panels *panels = xie_panels_create(NULL);
         WCHAR vault_path[512];
         WCHAR doc_path[512];
         doc_path[0] = 0;
@@ -3494,6 +4005,9 @@ int xie_shot(const char *path, const xie_shot_ops *ops)
             if (MultiByteToWideChar(CP_UTF8, 0, ops->vault, -1, vault_path, 512) <= 1 ||
                 xie_tree_load_sync(tree, vault_path) != 0) {
                 fprintf(stderr, "shot: cannot scan vault %s\n", ops->vault);
+                vault_ok = 0;
+            } else if (panels && xie_panels_load_sync(panels, vault_path) != 0) {
+                fprintf(stderr, "shot: cannot index vault %s\n", ops->vault);
                 vault_ok = 0;
             }
         }
@@ -3518,7 +4032,10 @@ int xie_shot(const char *path, const xie_shot_ops *ops)
                 MultiByteToWideChar(CP_UTF8, 0, ops->file, -1, doc_path, 512) > 1) {
                 WCHAR full[512];
                 DWORD n = GetFullPathNameW(doc_path, 512, full, NULL);
-                if (n > 0 && n < 512) xie_tree_set_current(tree, full);
+                if (n > 0 && n < 512) {
+                    xie_tree_set_current(tree, full);
+                    xie_panels_set_current(panels, full);
+                }
             }
 
             xie_ed_viewport(&ed, (float)W - XIE_CONTENT_X - XIE_TEXT_X,
@@ -3561,16 +4078,32 @@ int xie_shot(const char *path, const xie_shot_ops *ops)
             }
 
             if (tree) xie_tree_viewport(tree, XIE_SIDEBAR_W, (float)H - XIE_PANEL_H);
+            xie_panels_viewport(panels, XIE_SIDEBAR_W, XIE_PANEL_H);
+
+            /* --palette: render the Ctrl+P palette with a query already typed,
+             * so the acceptance screenshot can show the found note. */
+            if (panels && ops && ops->palette && ops->palette[0]) {
+                if (xie_panels_quick_open(panels)) {
+                    WCHAR wide[256];
+                    int n = MultiByteToWideChar(CP_UTF8, 0, ops->palette, -1, wide, 256);
+                    for (int k = 0; k < n - 1; k++) xie_panels_quick_char(panels, wide[k]);
+                }
+            }
 
             ID2D1RenderTarget_BeginDraw(off.rt);
             ID2D1RenderTarget_Clear(off.rt, &k_bg);
 
-            app_paint_sidebar(off.rt, &pal, tree, doc_path[0] ? doc_path : NULL, (float)H);
+            app_paint_sidebar(off.rt, &pal, tree, panels, (float)H);
 
             if (preview) {
                 xie_pv_paint(&pv, off.rt, &pal, XIE_CONTENT_X, XIE_TEXT_Y);
             } else {
                 xie_ed_paint(&ed, off.rt, &pal, XIE_CONTENT_X, XIE_TEXT_Y);
+            }
+            if (panels && xie_panels_quick_active(panels)) {
+                xie_panels_quick_paint(
+                    panels, off.rt, &pal, g.fmt_tree, g.dw_factory, XIE_CONTENT_X, XIE_TEXT_Y,
+                    (float)W - XIE_CONTENT_X - XIE_TEXT_X, (float)H - XIE_TEXT_Y * 2.0f);
             }
             ID2D1RenderTarget_EndDraw(off.rt, NULL, NULL);
 
@@ -3579,6 +4112,7 @@ int xie_shot(const char *path, const xie_shot_ops *ops)
         }
 
         xie_tree_destroy(tree);
+        xie_panels_destroy(panels);
         xie_ed_free(&ed);
         app_release_palette(&pal);
     }
@@ -3628,6 +4162,46 @@ static int bench_tree_wait(xie_tree *tree, const wchar_t *rel, int present, DWOR
     }
 }
 
+/* "10k files, index scan <= 3 s" (issue #8, SPEC M4). The scan runs in the
+ * panel's worker, off the UI thread; this times the same work synchronously so
+ * the budget is measurable. The rows for a note with 10k backlinks are timed
+ * too: that is what clicking it costs before the panel can draw. Returns
+ * nonzero on a budget failure, which --bench turns into its exit code. */
+static int xie_bench_panels(const WCHAR *root, double *index_ms, double *model_ms)
+{
+    *index_ms = 0.0;
+    *model_ms = 0.0;
+
+    xie_panels *panels = xie_panels_create(NULL);
+    if (!panels) return 1;
+
+    double t0 = open_now_ms();
+    int ok = xie_panels_load_sync(panels, root) == 0;
+    *index_ms = open_now_ms() - t0;
+    if (!ok) {
+        xie_panels_destroy(panels);
+        return 1;
+    }
+
+    WCHAR target[MAX_PATH];
+    if (smoke_join(root, L"target.md", target, MAX_PATH) != 0) {
+        xie_panels_destroy(panels);
+        return 1;
+    }
+    double m0 = open_now_ms();
+    int inside = xie_panels_set_current(panels, target);
+    *model_ms = open_now_ms() - m0;
+    size_t listed = smoke_panel_rows_of(panels, XIE_PANEL_BACKLINK);
+    xie_panels_destroy(panels);
+
+    /* The cap lists 50 of the 10k references; a model that lists all of them
+     * would have loaded 10k context lines. */
+    if (!inside || listed != 50) return 1;
+    if (*index_ms > 3000.0) return 1;
+    if (*model_ms > 100.0) return 1;
+    return 0;
+}
+
 /* "10k files, root scan <= 3 s" (issue #4). The scan is the part the worker
  * runs off the UI thread; the tree build is timed separately because it runs
  * on adoption. Creates the files itself, so the number is real disk I/O, not
@@ -3653,9 +4227,20 @@ static int xie_bench_vault(void)
             WCHAR fname[32];
             _snwprintf(fname, 32, L"%04d.md", f);
             if (smoke_join(sub, fname, file, MAX_PATH) != 0) break;
-            if (smoke_put(file, "", 0) != 0) break;
+            /* Every note references the one shared key, so the index scan has
+             * a link per file to find and the panel model has 10k backlinks to
+             * collapse into its cap. */
+            if (smoke_put(file, "see [[target]]\n", 15) != 0) break;
             created++;
         }
+    }
+
+    /* The one note every backlink points at. */
+    int have_target = 0;
+    WCHAR target_path[MAX_PATH];
+    if (smoke_join(root, L"target.md", target_path, MAX_PATH) == 0 &&
+        smoke_put(target_path, "# target\n", 9) == 0) {
+        have_target = 1;
     }
 
     double best_scan = 1e9;
@@ -3688,7 +4273,7 @@ static int xie_bench_vault(void)
     /* Watcher end to end: create one file and wait for the debounced scan to
      * put it in the tree. 300 ms of that is the deliberate debounce. */
     double watch_ms = 1e9;
-    if (scanned == (size_t)(dirs * per_dir)) {
+    if (scanned == (size_t)(dirs * per_dir) + 1) {
         xie_tree *tree = xie_tree_create(NULL);
         if (tree && xie_tree_set_root(tree, root) == 0 &&
             bench_tree_wait(tree, L"d000\\0000.md", 1, 5000)) {
@@ -3703,6 +4288,15 @@ static int xie_bench_vault(void)
         xie_tree_destroy(tree);
     }
 
+    /* The link index over the same 10k files, and the rows for a note that all
+     * of them reference (SPEC M4: scan <= 3 s). */
+    double index_ms = 0.0;
+    double model_ms = 0.0;
+    int panel_rc = 1;
+    if (have_target && scanned == (size_t)(dirs * per_dir) + 1) {
+        panel_rc = xie_bench_panels(root, &index_ms, &model_ms);
+    }
+
     FILE *f = fopen("bench.txt", "a");
     if (f) {
         if (scanned) {
@@ -3710,6 +4304,10 @@ static int xie_bench_vault(void)
                     "watch_ms", "total_ms");
             fprintf(f, "%8s %9zu %11.2f %11.2f %11.2f %11.2f\n", "10k", scanned, best_scan,
                     build_ms, watch_ms, best_scan + build_ms);
+            fprintf(f, "\n%8s %9s %11s %11s %11s\n", "index", "files", "scan_ms", "backlinks",
+                    "model_ms");
+            fprintf(f, "%8s %9zu %11.2f %11s %11.2f\n", "10k", scanned, index_ms,
+                    panel_rc == 0 ? "50" : "?", model_ms);
         } else {
             fprintf(f, "\nvault bench: could not create/scan 10k files\n");
         }
@@ -3718,8 +4316,10 @@ static int xie_bench_vault(void)
 
     smoke_rmtree(root);
     if (created < dirs * per_dir) return 1;
-    if (scanned < (size_t)(dirs * per_dir)) return 1;
+    if (!have_target) return 1;
+    if (scanned < (size_t)(dirs * per_dir) + 1) return 1;
     if (best_scan > 3000.0) return 1;
+    if (panel_rc != 0) return 1;
     return watch_ms <= 1000.0 ? 0 : 1;
 }
 /* -------------------------------------------------- open benchmark */

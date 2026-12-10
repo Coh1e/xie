@@ -268,3 +268,9 @@ const WCHAR *xie_sys_base_name(const WCHAR *path)
     }
     return base;
 }
+
+int xie_sys_is_temp_name(const WCHAR *path)
+{
+    if (!path) return 0;
+    return wcsstr(xie_sys_base_name(path), L".xie-tmp-") != NULL;
+}

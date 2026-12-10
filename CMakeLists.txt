@@ -13,6 +13,7 @@ set(XIE_CORE_SOURCES
   src/core/buffer.c
   src/core/display.c
   src/core/fileio.c
+  src/core/index.c
   src/core/document.c
   src/core/undo.c
   src/core/vault.c
@@ -22,6 +23,7 @@ add_executable(xie WIN32
   src/app/main.c
   ${XIE_CORE_SOURCES}
   src/ui/editor.c
+  src/ui/panels.c
   src/ui/preview.c
   src/ui/settings.c
   src/ui/sysfile.c

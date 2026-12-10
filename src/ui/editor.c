@@ -1166,6 +1166,13 @@ void xie_ed_wheel(xie_editor *e, float dy)
     ed_clamp_scroll(e);
 }
 
+void xie_ed_caret_to(xie_editor *e, size_t offset)
+{
+    if (!e) return;
+    ed_set_caret(e, offset, 0);
+    ed_sync_pref_x(e);
+}
+
 void xie_ed_blink(xie_editor *e)
 {
     e->caret_on = !e->caret_on;

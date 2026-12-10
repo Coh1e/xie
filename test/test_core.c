@@ -5,6 +5,7 @@
 #include "core/display.h"
 #include "core/document.h"
 #include "core/fileio.h"
+#include "core/index.h"
 #include "core/undo.h"
 #include "core/vault.h"
 
@@ -1942,6 +1943,294 @@ static void test_undo_replace(void)
     xie_undo_free(&u);
 }
 
+/* ------------------------------------------------------------- link index */
+
+/* Parse `text` as the note at `rel` and put it in `index`. */
+static int index_add(xie_index *index, const wchar_t *rel, const char *text)
+{
+    xie_index_note note;
+    xie_index_note_init(&note);
+    if (xie_index_parse(&note, rel, text, strlen(text)) != 0) {
+        xie_index_note_free(&note);
+        return -1;
+    }
+    if (xie_index_put(index, &note) != 0) {
+        xie_index_note_free(&note);
+        return -1;
+    }
+    return 0;
+}
+
+/* Parse one text and check how many links it has, then free the note. */
+static size_t index_link_count(const char *text)
+{
+    xie_index_note note;
+    xie_index_note_init(&note);
+    size_t n = (size_t)-1;
+    if (xie_index_parse(&note, L"a.md", text, strlen(text)) == 0) n = note.nlinks;
+    xie_index_note_free(&note);
+    return n;
+}
+
+static void test_index_parse(void)
+{
+    /* "see [[alpha]] and [[Beta]]\n": offsets and the context line come from
+     * the bytes, not from a re-guessed position. */
+    static const char two[] = "see [[alpha]] and [[Beta]]\n";
+    xie_index_note note;
+    xie_index_note_init(&note);
+    CHECK(xie_index_parse(&note, L"dir\\a.md", two, sizeof(two) - 1) == 0, "parse two links");
+    CHECK(note.nlinks == 2, "two links on one line");
+    CHECK(note.path && wcscmp(note.path, L"dir\\a.md") == 0, "the note keeps its path");
+    if (note.nlinks == 2) {
+        CHECK(wcscmp(note.links[0].key, L"alpha") == 0, "first key");
+        CHECK(note.links[0].offset == 4, "first link offset");
+        CHECK(note.links[0].line_start == 0, "first link starts on line 0");
+        CHECK(note.links[0].line_len == 26, "first context line excludes the newline");
+        CHECK(wcscmp(note.links[1].key, L"Beta") == 0, "the key keeps its case");
+        CHECK(note.links[1].offset == 18, "second link offset");
+        CHECK(note.links[1].line_start == 0, "both links share the line");
+    }
+    xie_index_note_free(&note);
+
+    /* Line spans follow the newlines. */
+    static const char lines[] = "intro\n[[a]] tail\nend [[b]]\n";
+    xie_index_note_init(&note);
+    CHECK(xie_index_parse(&note, L"a.md", lines, sizeof(lines) - 1) == 0, "parse lines");
+    CHECK(note.nlinks == 2, "one link on each of two lines");
+    if (note.nlinks == 2) {
+        CHECK(note.links[0].offset == 6, "a link after a newline");
+        CHECK(note.links[0].line_start == 6, "its line starts after the newline");
+        CHECK(note.links[0].line_len == 10, "its context line is the second one");
+        CHECK(note.links[1].line_start == 17, "the third line starts after the second newline");
+        CHECK(note.links[1].line_len == 9, "the third line's span");
+    }
+    xie_index_note_free(&note);
+
+    /* A CRLF file is decoded before it reaches the index, but a stray CR must
+     * still not leak into the context line. */
+    static const char crlf[] = "one\r\ntwo [[x]]\r\n";
+    xie_index_note_init(&note);
+    CHECK(xie_index_parse(&note, L"a.md", crlf, sizeof(crlf) - 1) == 0, "parse a stray CR");
+    CHECK(note.nlinks == 1, "a link after a stray CR is still a link");
+    if (note.nlinks == 1) CHECK(note.links[0].line_len == 9, "the context line drops the CR");
+    xie_index_note_free(&note);
+
+    /* What is not a link: aliases, anchors, empty keys, an unclosed link, a
+     * link that spans a line, and a key with a bracket inside. */
+    CHECK(index_link_count("[[a|b]]") == 0, "an alias is not a link");
+    CHECK(index_link_count("[[a#h]]") == 0, "an anchor is not a link");
+    CHECK(index_link_count("[[]]") == 0, "an empty key is not a link");
+    CHECK(index_link_count("[[   ]]") == 0, "a blank key is not a link");
+    CHECK(index_link_count("[[a\nb]]") == 0, "a link may not span a line");
+    CHECK(index_link_count("[[ unclosed") == 0, "an unclosed link is text");
+    CHECK(index_link_count("[[a]b]]") == 0, "a bracket inside the key is not a link");
+    CHECK(index_link_count("[[a]]b]]") == 1, "the first closing bracket ends the link");
+    CHECK(index_link_count("[[[[a]]]]") == 1, "the inner link of a nested bracket run");
+    CHECK(index_link_count("[[a]][[b]]") == 2, "adjacent links both count");
+
+    /* Code is not a link: a sample may well contain brackets. */
+    CHECK(index_link_count("`[[a]]`") == 0, "an inline code span holds no link");
+    CHECK(index_link_count("`a` [[b]]") == 1, "a link after an inline span is a link");
+    CHECK(index_link_count("x `a` y [[b]] `c`") == 1, "the span does not leak past its close");
+    CHECK(index_link_count("```\n[[a]]\n```\n") == 0, "a fenced block holds no link");
+    CHECK(index_link_count("~~~\n[[a]]\n~~~\n") == 0, "a tilde fence holds no link");
+    CHECK(index_link_count("```\n[[a]]\n") == 0, "an unclosed fence holds no link");
+    CHECK(index_link_count("```\nx\n```\n[[a]]\n") == 1, "a link after a fence is a link");
+    CHECK(index_link_count("  ```\n[[a]]\n  ```\n[[b]]\n") == 1,
+          "an indented fence still opens a block");
+
+    /* Keys are trimmed, and the trimmed bytes are the key. */
+    static const char padded[] = "x [[ y ]] z";
+    xie_index_note_init(&note);
+    CHECK(xie_index_parse(&note, L"a.md", padded, sizeof(padded) - 1) == 0, "parse a padded key");
+    CHECK(note.nlinks == 1 && note.links[0].key && wcscmp(note.links[0].key, L"y") == 0,
+          "a key is trimmed");
+    CHECK(note.nlinks == 1 && note.links[0].offset == 2, "the link offset keeps the brackets");
+    xie_index_note_free(&note);
+
+    /* A UTF-8 key decodes to UTF-16 (the same text the panel draws). */
+    static const char chinese[] = "[[ \xE4\xB8\xAD\xE6\x96\x87 ]]";
+    xie_index_note_init(&note);
+    CHECK(xie_index_parse(&note, L"a.md", chinese, sizeof(chinese) - 1) == 0,
+          "parse a Chinese key");
+    CHECK(note.nlinks == 1 && wcscmp(note.links[0].key, L"\u4E2D\u6587") == 0,
+          "a UTF-8 key becomes UTF-16");
+    xie_index_note_free(&note);
+
+    /* An absurdly long key can never name a file, so it is not indexed. */
+    {
+        size_t n = XIE_INDEX_KEY_MAX + 4;
+        char *long_key = (char *)malloc(n + 5);
+        CHECK(long_key != NULL, "allocate a long key");
+        if (long_key) {
+            memcpy(long_key, "[[", 2);
+            memset(long_key + 2, 'a', n);
+            memcpy(long_key + 2 + n, "]]", 2);
+            long_key[2 + n + 2] = 0;
+            CHECK(index_link_count(long_key) == 0, "an over-long key is not a link");
+            free(long_key);
+        }
+    }
+
+    /* An empty note is a note with no links, not an error. */
+    xie_index_note_init(&note);
+    CHECK(xie_index_parse(&note, L"empty.md", "", 0) == 0, "parse empty text");
+    CHECK(note.nlinks == 0 && note.path != NULL, "an empty note still has a path");
+    xie_index_note_free(&note);
+}
+
+static void test_index_keys(void)
+{
+    size_t len = 0;
+    const wchar_t *key = xie_index_key_of_path(L"dir\\My Note.md", &len);
+    CHECK(key && len == 7, "the key drops the .md suffix");
+    CHECK(key && wcsncmp(key, L"My Note", 7) == 0, "the key is the file name");
+    key = xie_index_key_of_path(L"a.MD", &len);
+    CHECK(key && len == 1, "the .md suffix is ASCII case-insensitive");
+    key = xie_index_key_of_path(L"dir\\sub\\x.md", &len);
+    CHECK(key && len == 1 && key[0] == L'x', "the key is the last component");
+    key = xie_index_key_of_path(L".hidden.md", &len);
+    CHECK(key && len == 7, "a hidden file's key is its whole name");
+    CHECK(xie_index_key_of_path(L"notes.txt", &len) == NULL, "a non-md path has no key");
+    CHECK(xie_index_key_of_path(L".md", &len) == NULL, "a bare .md has no key");
+    CHECK(xie_index_key_of_path(L"", &len) == NULL, "an empty path has no key");
+    CHECK(xie_index_key_of_path(NULL, &len) == NULL, "a null path has no key");
+}
+
+static void test_index_targets(void)
+{
+    xie_index index;
+    xie_index_init(&index);
+
+    CHECK(index_add(&index, L"a.md", "[[b]] [[B]] [[missing]]\n") == 0, "add a.md");
+    CHECK(index_add(&index, L"dir\\b.md", "no links\n") == 0, "add dir\\b.md");
+    CHECK(xie_index_count(&index) == 2, "two notes in the index");
+
+    const xie_index_note *target = NULL;
+    CHECK(xie_index_targets(&index, L"b", &target) == 1, "a key resolves to one file");
+    CHECK(target && wcscmp(target->path, L"dir\\b.md") == 0, "the target is that file");
+    CHECK(xie_index_targets(&index, L"B", &target) == 1, "resolution is case-insensitive");
+    CHECK(xie_index_targets(&index, L"nope", &target) == 0, "an absent key has no target");
+    CHECK(target == NULL, "an absent key leaves the target empty");
+
+    /* Same key in two files: a collision, and it resolves to nothing. */
+    CHECK(index_add(&index, L"c1.md", "\n") == 0, "add c1.md");
+    CHECK(index_add(&index, L"dir\\C2.md", "\n") == 0, "add dir\\C2.md");
+    CHECK(xie_index_targets(&index, L"c1", &target) == 1, "c1 is unique");
+    CHECK(index_add(&index, L"c2.md", "\n") == 0, "add a second c2.md");
+    CHECK(xie_index_targets(&index, L"c2", &target) == 2, "two files own the key");
+    CHECK(target == NULL, "a collision resolves to nothing");
+
+    /* Re-reading a file replaces its links instead of appending them. */
+    CHECK(index_add(&index, L"a.md", "[[only]]\n") == 0, "replace a.md");
+    const xie_index_note *a = xie_index_find(&index, L"a.md");
+    CHECK(a && a->nlinks == 1 && wcscmp(a->links[0].key, L"only") == 0, "the note was replaced");
+    CHECK(xie_index_find(&index, L"A.MD") == a, "paths compare ASCII case-insensitively");
+    CHECK(xie_index_find(&index, L"absent.md") == NULL, "an absent path is not found");
+
+    /* Removing a colliding file resolves the key again. */
+    CHECK(xie_index_remove(&index, L"c2.md") == 1, "remove the duplicate");
+    CHECK(xie_index_targets(&index, L"c2", &target) == 1, "the key resolves after the removal");
+    CHECK(target && wcscmp(target->path, L"dir\\C2.md") == 0, "the remaining file is the target");
+    CHECK(xie_index_remove(&index, L"c2.md") == 0, "removing it twice is not a removal");
+
+    /* Clear empties the index but keeps it usable. */
+    xie_index_clear(&index);
+    CHECK(xie_index_count(&index) == 0, "clear empties the index");
+    CHECK(index_add(&index, L"after.md", "[[x]]\n") == 0, "the index works after a clear");
+    xie_index_free(&index);
+}
+
+/* SPEC §7: the incrementally maintained index must equal one rebuilt from the
+ * same final texts. A stale link left behind by put/remove only shows up in a
+ * comparison like this, never in a single put. */
+static void test_index_incremental_matches_rebuild(void)
+{
+    static const wchar_t *paths[] = {L"a.md", L"b.md", L"dir\\a.md", L"e.md", L"target.md"};
+    static const char *texts[] = {
+        "one [[a]] two [[target]]\n",
+        "[[b]] and [[a]]\n",
+        "[[target]]\n",
+        "[[missing]] [[a]]\n",
+        "",
+    };
+    const size_t n = sizeof(paths) / sizeof(paths[0]);
+    const size_t ntexts = sizeof(texts) / sizeof(texts[0]);
+
+    xie_index incremental;
+    xie_index_init(&incremental);
+    const char *current[sizeof(paths) / sizeof(paths[0])] = {NULL, NULL, NULL, NULL, NULL};
+
+    /* A fixed pseudo-random sequence: the same order every run, so a failure
+     * is reproducible. */
+    unsigned seed = 2463534242u;
+    int parsed = 1;
+    for (int step = 0; step < 200; step++) {
+        seed = seed * 1103515245u + 12345u;
+        size_t slot = (seed >> 16) % n;
+        seed = seed * 1103515245u + 12345u;
+        size_t version = (seed >> 16) % ntexts;
+        current[slot] = texts[version];
+
+        xie_index_note note;
+        xie_index_note_init(&note);
+        if (xie_index_parse(&note, paths[slot], current[slot], strlen(current[slot])) != 0 ||
+            xie_index_put(&incremental, &note) != 0) {
+            parsed = 0;
+        }
+        xie_index_note_free(&note);
+        if (!parsed) break;
+    }
+    CHECK(parsed, "every incremental update applied");
+
+    xie_index rebuilt;
+    xie_index_init(&rebuilt);
+    for (size_t i = 0; parsed && i < n; i++) {
+        if (!current[i]) continue;
+        xie_index_note note;
+        xie_index_note_init(&note);
+        if (xie_index_parse(&note, paths[i], current[i], strlen(current[i])) != 0 ||
+            xie_index_put(&rebuilt, &note) != 0) {
+            parsed = 0;
+        }
+        xie_index_note_free(&note);
+    }
+    if (parsed) {
+        CHECK(xie_index_count(&incremental) == xie_index_count(&rebuilt),
+              "the incremental index has the same files");
+
+        for (size_t i = 0; i < n; i++) {
+            const xie_index_note *a = xie_index_find(&incremental, paths[i]);
+            const xie_index_note *b = xie_index_find(&rebuilt, paths[i]);
+            CHECK((a == NULL) == (b == NULL), "a file is present in both or neither");
+            if (!a || !b) continue;
+            CHECK(a->nlinks == b->nlinks, "the same number of links");
+            for (size_t k = 0; k < a->nlinks && k < b->nlinks; k++) {
+                CHECK(wcscmp(a->links[k].key, b->links[k].key) == 0, "the same link key");
+                CHECK(a->links[k].offset == b->links[k].offset, "the same link offset");
+                CHECK(a->links[k].line_start == b->links[k].line_start, "the same context line");
+                CHECK(a->links[k].line_len == b->links[k].line_len, "the same line length");
+            }
+        }
+
+        /* Resolution is the same, including the collision on "a". */
+        static const wchar_t *keys[] = {L"a", L"b", L"target", L"missing", L"e"};
+        for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+            const xie_index_note *ta = NULL;
+            const xie_index_note *tb = NULL;
+            size_t ca = xie_index_targets(&incremental, keys[i], &ta);
+            size_t cb = xie_index_targets(&rebuilt, keys[i], &tb);
+            CHECK(ca == cb, "the same target count");
+            CHECK((ta == NULL) == (tb == NULL), "the same resolution");
+            if (ta && tb) CHECK(wcscmp(ta->path, tb->path) == 0, "the same target file");
+        }
+    }
+
+    xie_index_free(&incremental);
+    xie_index_free(&rebuilt);
+}
+
 int main(void)
 {
     test_kinds();
@@ -1988,6 +2277,10 @@ int main(void)
     test_undo_redo_to_latest();
     test_undo_reset();
     test_undo_fuzz();
+    test_index_parse();
+    test_index_keys();
+    test_index_targets();
+    test_index_incremental_matches_rebuild();
 
     if (g_failures) {
         printf("%d check(s) failed\n", g_failures);

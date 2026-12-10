@@ -159,6 +159,11 @@ int xie_ed_composing(const xie_editor *e);
 /* Caret in layout coordinates (before origin/scroll is applied). */
 void xie_ed_caret_metrics(xie_editor *e, float *x, float *y, float *height);
 
+/* Put the caret (and the selection anchor) at a byte offset and scroll the view
+ * so it is visible. Used when a backlink row opens a note at the line that
+ * references it. */
+void xie_ed_caret_to(xie_editor *e, size_t offset);
+
 /* Layout position of UTF-16 unit `char_pos` within the current composition
  * string (0 = composition start). Used to answer IMR_QUERYCHARPOSITION. */
 void xie_ed_composition_point(xie_editor *e, UINT32 char_pos, float *x, float *y, float *height);

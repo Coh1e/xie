@@ -64,11 +64,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 
         /* Optional state: --file <path> --text <utf8> --type <utf8>
          *                 --compose <utf8> --select <a>,<b> --scroll <dips>
-         *                 --preview
+         *                 --preview --palette <utf8>
          * --file wins over --text: a document wins over literal text. */
         static char text[2048];
         static char typed[512];
         static char compose[256];
+        static char palette[256];
         static char file[512];
         static char vault[512];
         static xie_shot_ops ops;
@@ -81,6 +82,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         ops.type = NULL;
         ops.compose = NULL;
         ops.vault = NULL;
+        ops.palette = NULL;
 
         while (*p) {
             while (*p == L' ' || *p == L'\t') p++;
@@ -120,6 +122,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             } else if (wcsncmp(p, L"--preview", 9) == 0) {
                 ops.preview = 1;
                 p += 9;
+            } else if (wcsncmp(p, L"--palette", 9) == 0) {
+                p += 9;
+                take_value(&p, palette, sizeof(palette));
+                ops.palette = palette;
             } else {
                 while (*p && *p != L' ') p++;
             }
