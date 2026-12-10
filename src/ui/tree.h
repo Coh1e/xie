@@ -28,6 +28,11 @@ typedef enum { XIE_TREE_HIT_NONE = 0, XIE_TREE_HIT_DIR, XIE_TREE_HIT_FILE } xie_
  * be scanned. `out` must be initialized. */
 int xie_tree_scan(const wchar_t *root, xie_vault_paths *out);
 
+/* 1 when the scanner must not descend into this directory: dot-prefixed
+ * (.git included), hidden attribute, or reparse point. Exposed so --smoke can
+ * exercise all branches with synthetic attributes. */
+int xie_tree_dir_skippable(const wchar_t *name, DWORD attrs);
+
 xie_tree *xie_tree_create(HWND hwnd);
 void xie_tree_destroy(xie_tree *tree);
 

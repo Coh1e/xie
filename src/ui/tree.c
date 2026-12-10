@@ -68,6 +68,17 @@ static int tree_store_root(xie_tree *tree, const WCHAR *root)
 
 /* ---------------------------------------------------------------- scan */
 
+/* One decision point for "do not descend": .git and every dot-prefixed name,
+ * hidden directories, and reparse points (junctions/symlinks would let the
+ * scan leave the vault or loop). Exposed so --smoke can cover the branch with
+ * synthetic attributes instead of creating a junction. */
+int xie_tree_dir_skippable(const wchar_t *name, DWORD attrs)
+{
+    if (!name || !*name) return 1;
+    if (name[0] == L'.') return 1;
+    return (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_REPARSE_POINT)) != 0;
+}
+
 /* `rel` is empty at the root. Unreadable subdirectories are skipped: one
  * protected folder must not hide the rest of the vault. */
 static int scan_dir(const WCHAR *abs, const WCHAR *rel, xie_vault_paths *out, int depth)
@@ -98,12 +109,7 @@ static int scan_dir(const WCHAR *abs, const WCHAR *rel, xie_vault_paths *out, in
         }
 
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            /* .git and every hidden directory; reparse points (junctions,
-             * symlinks) would let the scan leave the vault or loop. */
-            if (fd.cFileName[0] == L'.') continue;
-            if (fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_REPARSE_POINT)) {
-                continue;
-            }
+            if (xie_tree_dir_skippable(fd.cFileName, fd.dwFileAttributes)) continue;
             if (!xie_vault_path_allowed(child_rel)) continue;
             if (scan_dir(child_abs, child_rel, out, depth + 1) != 0) {
                 FindClose(h);

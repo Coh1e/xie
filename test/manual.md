@@ -12,7 +12,7 @@
 | 点选、←/→/Home/End、↑/↓、Shift 选区、Ctrl+A | `--smoke`：`xie_smoke_editor` |
 | 选中后输入/Backspace/Delete 替换或删除选区 | `--smoke`：`xie_smoke_editor` |
 | IME 组合、上屏替换选区、Esc 取消、组合中选区保持可见 | `--smoke`：`xie_smoke_ime_selection` |
-| 剪贴板 C/X/V（中文 + emoji，粘贴替换选区） | `--smoke`：`xie_smoke_clipboard`（剪贴板含非文本格式时跳过） |
+| 剪贴板 C/X/V（中文 + emoji，粘贴替换选区） | `--smoke`：`xie_smoke_clipboard`（剪贴板含非文本格式或 Low integrity 不可访问时跳过） |
 | 键盘绑定 Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z（窗口消息路径） | `--smoke`：`xie_smoke_window_keys` |
 | 撤销/重做、保存点、光标边界 | `--smoke`：`xie_smoke_undo` / `xie_smoke_save_point` |
 | 组合串内联、下划线、组合中的选区几何 | `--shot --compose` 出 PNG，agent 看（见 IME 一节） |
@@ -21,7 +21,7 @@
 | 结构着色：底纹/竖线/横线/列表符号与滚动的像素对齐、折行底纹 | `--smoke`：`xie_smoke_style_pixels`；`--shot` 出 PNG |
 | 预览：显示模型 1:1、标题字号、装饰像素、块锚点往返、编辑一行只重排一块 | `--smoke`：`xie_smoke_preview` |
 | 预览：`Ctrl+E` 消息路径、只读、滚轮滚动、切回后源码滚动跟随 | `--smoke`：`xie_smoke_window_keys` |
-| 树：扫描过滤、排序、根外判定、折叠重扫保持、watcher 新建/改名/删除最终反映 | `--smoke`：`xie_smoke_tree` |
+| 树：扫描过滤（含 .git/隐藏/重解析点谓词）、排序、根外判定、折叠重扫保持、watcher 新建/改名/删除最终反映 | `--smoke`：`xie_smoke_tree` |
 | 笔记根 + 折叠状态的 settings.ini 往返（含非 ASCII 路径、写失败返回错误） | `--smoke`：`xie_smoke_settings` |
 | 1 万文件根目录扫描预算（≤ 3 s）与 watcher 端到端（≤ 1 s） | `--bench` 的 `vault` 行；超预算返回非零 |
 

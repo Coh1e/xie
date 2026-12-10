@@ -45,6 +45,9 @@ cmd /c "build\xie.exe --smoke"   # 无窗口自检；GUI 子系统用 cmd 取真
   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\push.ps1`），等 CI
   （windows-latest，跑完整 `check.ps1`，含 bench）绿再关 issue；CI 红就先修，不关。
   不要直接 `git push`：沙箱里 credential helper 会经 `sh` 启动并失败，脚本注释里有原因和做法。
+- 代码评审固定在一个提交上：先 commit（必要时打 tag），再开 `code-review`；两个 review
+  subagent 返回前不改源码——改了行号会漂移，结论也可能已经过时。若评审期间必须改，对最终
+  HEAD 再跑一次评审。
 - 变异验证（临时改坏源码再复原）后先强制重编：删对应 `.obj`，或
   `cmake --build build --clean-first`。同一秒内复原的文件 mtime 可能不新于旧目标文件，
   make 会静默复用改坏的 obj，把"修复无效"演成假象。
@@ -66,6 +69,8 @@ cmd /c "build\xie.exe --smoke"   # 无窗口自检；GUI 子系统用 cmd 取真
 - **工具走 CMake target**（`cmake --build build --target <name>`），不新增检查用 `.ps1` 脚本；
   `check.ps1`、`commit.ps1`、`push.ps1` 是既有编排，不再往里加检查逻辑。
 - `src/core/` **不得 include `windows.h`** 或任何 COM 头（ADR-0003）。
+- **新的 UI 面板进 `src/ui/panels.c`**（#8 起）；`window.c` 只做消息翻译、绘制装配与既有
+  命令，不再往它里面堆面板。
 - 渲染是**按需重绘**，不要加常驻帧循环（ADR-0001）。
 
 ## Agent skills
