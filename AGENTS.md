@@ -34,9 +34,13 @@ cmd /c "build\xie.exe --smoke"   # 无窗口自检；GUI 子系统用 cmd 取真
 
 ## 验证入口
 
-- `tools/check.ps1` —— 构建 + 编码/格式/死 API 检查 + 自检；不带参数还会跑性能预算（`-Fast` 跳过 bench）。
+- `tools/check.ps1` —— 构建 + 编码/格式/死 API 检查 + `ctest` core + `--smoke`；不带参数还会跑
+  `--bench` 的性能/内存/冷启动预算和 30 秒无头 fuzz（`-Fast` 跳过 bench 与 fuzz）。
   脚本未签名，直接 `.\tools\check.ps1` 会被执行策略拒绝，用：
   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\check.ps1 [-Fast]`
+- 检查都是 CMake target，可以单独跑：`cmake --build build --target smoke-check` /
+  `bench-check`（写 `build\bench.txt`）/ `fuzz-check`（30 s）/ `fuzz-10m`（验收 10 分钟）/
+  `ime-soak`（10 分钟无头 IME/组合 soak）。
 - `tools/commit.ps1 -Message "..."` —— 跑 `check.ps1 -Fast`，通过才提交；同样用
   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\commit.ps1 -Message "..."`。
   pre-commit 钩子是 `sh` 脚本，沙箱里 `sh` 起不来（`Win32 error 5`），git 会直接拒绝提交；
@@ -57,6 +61,9 @@ cmd /c "build\xie.exe --smoke"   # 无窗口自检；GUI 子系统用 cmd 取真
   （当前 23.1.1），可用 `$env:CLANG_FORMAT` 指定。改配置或换版本时，先挑两三个代表文件
   `--dry-run` 看清差异，再全量 `format`。
 - `--smoke` 无可见窗口自检（窗口键位用隐藏窗口）；`--bench` 把分段耗时写到 `bench.txt`
+- `test_core --fuzz [秒]` 是无头 core fuzz（默认 600 s）：每轮断言块表平铺、撤销回原点、
+  增量索引等于重建，并检查私有内存/句柄包络。`--ime-soak [秒]` 用同样的方式压组合输入路径。
+  验收数字与测法见 `SPEC.md` §3.1 与 ADR-0016。
 - `--shot out.png <选项>` —— 把一帧渲染成 PNG。**看界面用这个，不要让人去截图**；
   完整选项（`--file` / `--text` / `--select` / `--scroll` / `--preview` …）见 `README.md`。
   验收截图提交到 `docs/shots/`，issue 里引这个路径。

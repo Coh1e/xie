@@ -35,7 +35,7 @@ add_executable(xie WIN32
 target_include_directories(xie PRIVATE src)
 target_compile_definitions(xie PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(xie PRIVATE -Wall -Wextra)
-target_link_libraries(xie PRIVATE d2d1 dwrite imm32 ole32 uuid user32 gdi32 shell32 windowscodecs comdlg32)
+target_link_libraries(xie PRIVATE d2d1 dwrite imm32 ole32 uuid user32 gdi32 shell32 windowscodecs comdlg32 psapi)
 target_link_options(xie PRIVATE -municode)
 
 add_executable(test_core
@@ -44,12 +44,58 @@ add_executable(test_core
 )
 target_include_directories(test_core PRIVATE src)
 target_compile_options(test_core PRIVATE -Wall -Wextra)
+# The fuzz mode samples its own private bytes (SPEC §3 memory criterion).
+target_link_libraries(test_core PRIVATE psapi)
 
-# CTest entries for the two headless checks. `ctest --test-dir build` is the CMake
-# way to run them; check.ps1 drives that.
+# CTest entries for the headless checks. `ctest --test-dir build` is the CMake
+# way to run them; check.ps1 drives `core` through ctest and `smoke` through the
+# smoke-check target below.
 enable_testing()
 add_test(NAME core COMMAND test_core)
 add_test(NAME smoke COMMAND xie --smoke)
+
+# Verification steps as build targets (AGENTS: tooling is a CMake target).
+# check.ps1 runs all four as part of the gate; by hand:
+#   cmake --build build --target smoke-check
+#   cmake --build build --target bench-check     (writes build/bench.txt)
+#   cmake --build build --target fuzz-check      (30 s headless fuzz)
+#   cmake --build build --target fuzz-10m        (the acceptance run)
+# bench-check exits non-zero when a SPEC §3 budget fails; check.ps1 adds the
+# keystroke/open budgets it can only read from bench.txt.
+add_custom_target(smoke-check
+  COMMAND $<TARGET_FILE:xie> --smoke
+  DEPENDS xie
+  WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+  COMMENT "running xie --smoke (headless self-check)"
+  USES_TERMINAL)
+
+add_custom_target(bench-check
+  COMMAND $<TARGET_FILE:xie> --bench
+  DEPENDS xie
+  WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+  COMMENT "running xie --bench (budgets, writes bench.txt)"
+  USES_TERMINAL)
+
+add_custom_target(fuzz-check
+  COMMAND $<TARGET_FILE:test_core> --fuzz 30
+  DEPENDS test_core
+  WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+  COMMENT "headless core fuzz for 30 s (block/undo/index invariants, leak envelope)"
+  USES_TERMINAL)
+
+add_custom_target(fuzz-10m
+  COMMAND $<TARGET_FILE:test_core> --fuzz 600
+  DEPENDS test_core
+  WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+  COMMENT "headless core fuzz for 10 minutes (SPEC §3 acceptance run)"
+  USES_TERMINAL)
+
+add_custom_target(ime-soak
+  COMMAND $<TARGET_FILE:xie> --ime-soak 600
+  DEPENDS xie
+  WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+  COMMENT "headless IME/composition soak for 10 minutes (SPEC §3 acceptance run)"
+  USES_TERMINAL)
 
 # --- checks used by the commit gate -----------------------------------------
 # UTF-8: a text file written back with the ANSI code page is invalid UTF-8, and

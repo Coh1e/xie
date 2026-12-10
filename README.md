@@ -26,9 +26,23 @@ $env:PATH = [Environment]::GetEnvironmentVariable('Path','User') + ';' + [Enviro
 ## 检查
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\check.ps1   # 构建 + 自检 + 性能预算
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\check.ps1   # 构建 + 自检 + 性能预算 + fuzz
 git config core.hooksPath .githooks                                   # 让 pre-commit 跑 -Fast
 ```
+
+完整 check 依次跑编码/格式/死 API 检查、`ctest` 的 core、`--smoke`、`--bench`（帧/内存/
+冷启动/1 万文件预算）和 30 秒无头 fuzz；`-Fast` 跳过 bench 与 fuzz。检查都是 CMake target，
+可以单独跑：
+
+```powershell
+cmake --build build --target smoke-check   # xie --smoke
+cmake --build build --target bench-check   # 写 build\bench.txt，超预算返回非零
+cmake --build build --target fuzz-check    # test_core --fuzz 30
+cmake --build build --target fuzz-10m      # 10 分钟验收 fuzz
+cmake --build build --target ime-soak      # 10 分钟无头 IME/组合 soak
+```
+
+`--bench` 的行对应 `SPEC.md` §3 的指标；`--smoke` / `--bench` 成为常规构建步骤是 #9 的验收项。
 
 `--shot out.png [--file <路径>] [--vault <目录>] [--text <文本>] [--type <文本>] [--compose <文本>]
 [--select <a>,<b>] [--scroll <dips>] [--preview] [--quick <文本>]` 会把一帧渲染成 PNG，便于不看屏幕就核对绘制结果
@@ -40,11 +54,13 @@ git config core.hooksPath .githooks                                   # 让 pre-
 ```powershell
 build\xie.exe            # 窗口
 build\xie.exe --smoke    # 无窗口自检：建 D2D/DWrite 设备并排版一段文本，返回 0 即通过
+build\xie.exe --ime-soak 600   # 无头 IME/组合 soak（10 分钟，验收用）
 ```
 
 首次启动会要求选一个笔记根目录，存进 `%APPDATA%\xie\settings.ini`；树侧栏只显示 `.md`
-和含有 `.md` 的目录，折叠状态也存这个文件。打开笔记根外的文件时树不动，反向链接面板显示
-“不在笔记根内”（ADR-0004）。
+和含有 `.md` 的目录，折叠状态也存这个文件。窗口位置、大小与最大化状态在关闭时记住，下次
+启动还原（clamp 回可见工作区）；「文件」菜单的「最近文件」保留最近 10 个成功打开的文件。
+打开笔记根外的文件时树不动，反向链接面板显示“不在笔记根内”（ADR-0004、ADR-0015）。
 
 侧栏底部是反向链接面板：入链（带上下文行）、出链、未解析、键冲突警告；点行打开对应文件并
 落到链接那一行。`Ctrl+P` 按文件名模糊跳转（ADR-0014）。
@@ -71,11 +87,11 @@ src/ui/editor.c         光标、选区、剪贴板、IME、UTF-8↔UTF-16、源
 src/ui/preview.c        预览：排版、块高、块锚点滚动、D2D 绘制（ADR-0012）
 src/ui/tree.c           树侧栏：递归扫描、ReadDirectoryChangesW、防抖、绘制
 src/ui/panels.c         backlink 面板与 Ctrl+P：索引 worker、watcher、行模型、绘制（ADR-0014）
-src/ui/settings.c       %APPDATA%\xie\settings.ini：笔记根与折叠状态
+src/ui/settings.c       %APPDATA%\xie\settings.ini：笔记根、折叠、最近文件、窗口几何
 src/ui/utf8.h           编辑器与预览共用的 UTF-8 ↔ UTF-16 助手
 src/ui/sysfile.c        文件对话框、文件夹选择、读盘、原子写（Win32）
-src/ui/window.c         Win32 窗口、消息循环、IME 管道、D2D 资源、打开/保存命令
-src/app/main.c          入口、DPI 感知、--smoke / --shot / --bench 分派
+src/ui/window.c         Win32 窗口、消息循环、IME 管道、D2D 资源、打开/保存命令、菜单
+src/app/main.c          入口、DPI 感知、--smoke / --shot / --bench / --ime-soak 分派
 src/ui/com_guids.c      mingw 缺失的 IID 定义（见 ADR-0001）
 _probe/d2dtest.c        真机可行性探针（保留作证据）
 ```

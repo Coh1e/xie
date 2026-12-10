@@ -214,8 +214,9 @@ size_t xie_ed_prepare_view(xie_editor *e);
  * test seam: called only from the harness, which the dead-api check strips. */
 int xie_ed_selftest(void);
 
-/* Writes a per-stage performance breakdown to bench.txt (used by --bench).
- * test seam: called only from the harness, which the dead-api check strips. */
-void xie_ed_bench(IDWriteFactory *dw, IDWriteTextFormat *fmt);
+/* Writes a per-stage performance breakdown to bench.txt (used by --bench) and
+ * returns nonzero when the keystroke budget (SPEC §3) is exceeded. Used only by
+ * the bench harness, which reads the exit code. */
+int xie_ed_bench(IDWriteFactory *dw, IDWriteTextFormat *fmt); /* test seam */
 
 #endif /* XIE_UI_EDITOR_H */

@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
+#include <psapi.h>
 
 static int g_failures;
 
@@ -2243,8 +2244,560 @@ static void test_index_incremental_matches_rebuild(void)
     xie_index_free(&rebuilt);
 }
 
-int main(void)
+/* ------------------------------------------------------------- fuzz harness */
+
+/* SPEC §3/§7: the headless fuzz runs for a wall-clock budget and re-asserts the
+ * three invariants the spec names on every pass: the block table tiles the
+ * text, undo returns to the origin byte for byte, and the incrementally
+ * maintained link index equals a rebuild from the same texts. It is not
+ * "random input until it crashes": a crash is cheap to find, a table that is
+ * subtly no longer contiguous is not.
+ *
+ * Leaks are part of the acceptance criterion ("10 minutes without leaking"), so
+ * the process samples its own private bytes and fails when the post-warm-up
+ * envelope grows past the budget. The fuzz state itself is bounded (text is
+ * capped, undo history is reset after each checked cycle, the index holds a
+ * fixed set of notes), which is what makes "flat memory" a property of the core
+ * rather than of the harness. */
+
+#define FUZZ_TEXT_MAX (64u * 1024u)
+#define FUZZ_TEXT_MIN (48u * 1024u)
+#define FUZZ_BLOCK_EVERY 64
+#define FUZZ_UNDO_BATCH 100
+#define FUZZ_INDEX_EVERY 8
+#define FUZZ_INDEX_REBUILD_EVERY 64
+#define FUZZ_LEAK_BUDGET_BYTES (8ull * 1024ull * 1024ull)
+#define FUZZ_WARMUP_MS 3000ull
+#define FUZZ_NOTES 8
+#define FUZZ_NOTE_TEXT_MAX 512
+
+typedef struct {
+    unsigned int rng;
+    unsigned long long now; /* the merge-window clock; the fuzz decides time */
+    size_t iterations;
+    size_t block_checks;
+    size_t undo_cycles;
+    size_t index_rebuilds;
+    size_t edits;
+} fuzz_state;
+
+static const wchar_t *const fuzz_paths[FUZZ_NOTES] = {
+    L"a.md",    L"b.md",         L"dir\\a.md",       L"dir\\b.md",
+    L"note.md", L"sub\\note.md", L"\u4E2D\u6587.md", L"target.md",
+};
+
+/* Two keys are owned by two files on purpose: the collision rule is part of
+ * what the incremental index has to reproduce. */
+static const wchar_t *const fuzz_keys[] = {L"a",      L"b", L"note", L"target", L"\u4E2D\u6587",
+                                           L"missing"};
+
+static const char *fuzz_chunk(unsigned int r)
 {
+    static const char *const chunks[] = {
+        "a",
+        "xyz",
+        " ",
+        "\n",
+        "\n\n",
+        "# heading\n",
+        "## h2\n",
+        "> quote\n",
+        "- item\n",
+        "1. first\n",
+        "```\ncode\n```\n",
+        "| a | b |\n|---|---|\n| 1 | 2 |\n",
+        "---\n",
+        "**bold**",
+        "`span`",
+        "[[a]]",
+        "[[note]]",
+        "\xE4\xB8\xAD\xE6\x96\x87",
+        "text\n",
+        "  indented\n",
+        "> - quoted list\n",
+        "~~~\ncode\n~~~\n",
+        "\t- tab list\n",
+    };
+    return chunks[r % (sizeof(chunks) / sizeof(chunks[0]))];
+}
+
+/* One random edit, recorded in the history before it mutates the buffer, with
+ * a clock that both merges runs and splits them. Returns 0 on success. */
+static int fuzz_edit(fuzz_state *s, xie_undo *u, xie_buffer *b)
+{
+    unsigned int r = fuzz_next(&s->rng);
+    s->now += (r % 11 == 0) ? (XIE_UNDO_MERGE_MS + 1) : (r % 60);
+
+    /* Keep the document in a band where the block table is worth checking:
+     * below the floor it only grows, above the ceiling it only shrinks. An
+     * unbounded walk would also make memory a function of time and hide a
+     * real leak. */
+    if (b->len > FUZZ_TEXT_MAX) {
+        const size_t n = 8192;
+        size_t pos = (r >> 8) % (b->len - n + 1);
+        if (xie_undo_record(u, pos, b->data + pos, n, NULL, 0, s->now) != 0) return -1;
+        return xie_buf_delete(b, pos, n);
+    }
+
+    if (b->len < FUZZ_TEXT_MIN || (r & 3u) == 0) {
+        const char *chunk = fuzz_chunk(r >> 4);
+        size_t n = strlen(chunk);
+        size_t pos = b->len ? (size_t)(r >> 8) % (b->len + 1) : 0;
+        if (xie_undo_record(u, pos, NULL, 0, chunk, n, s->now) != 0) return -1;
+        return xie_buf_insert(b, pos, chunk, n);
+    }
+
+    size_t n = 1 + (size_t)((r >> 16) % 4096);
+    if (n > b->len) n = b->len;
+    size_t pos = (size_t)(r >> 8) % (b->len - n + 1);
+    if (xie_undo_record(u, pos, b->data + pos, n, NULL, 0, s->now) != 0) return -1;
+    return xie_buf_delete(b, pos, n);
+}
+
+static int fuzz_private_bytes(unsigned long long *out)
+{
+    PROCESS_MEMORY_COUNTERS_EX counters;
+    ZeroMemory(&counters, sizeof(counters));
+    if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&counters,
+                              sizeof(counters))) {
+        return -1;
+    }
+    *out = (unsigned long long)counters.PrivateUsage;
+    return 0;
+}
+
+static unsigned long long fuzz_handle_count(void)
+{
+    DWORD n = 0;
+    return GetProcessHandleCount(GetCurrentProcess(), &n) ? (unsigned long long)n : 0;
+}
+
+static int fuzz_bytes_are(const xie_buffer *b, const char *want, size_t want_len)
+{
+    if (b->len != want_len) return 0;
+    return want_len == 0 || memcmp(b->data, want, want_len) == 0;
+}
+
+/* The block-table and display-model invariants (SPEC §7). Returns 0 when the
+ * text still tiles cleanly. */
+static int fuzz_check_text(const char *text, size_t len)
+{
+    xie_blocks blocks;
+    xie_blocks_init(&blocks);
+    if (xie_blocks_build(&blocks, text, len) != 0) {
+        printf("fuzz FAIL: block build failed at len %zu\n", len);
+        xie_blocks_free(&blocks);
+        return 1;
+    }
+
+    int ok = 1;
+    if (len > 0 && blocks.count == 0) ok = 0;
+    if (len == 0 && blocks.count != 0) ok = 0;
+    if (ok && blocks.count > 0) {
+        if (blocks.items[0].start != 0 || blocks.items[blocks.count - 1].end != len) ok = 0;
+        for (size_t i = 0; ok && i < blocks.count; i++) {
+            if (blocks.items[i].end <= blocks.items[i].start) ok = 0;
+            if (i + 1 < blocks.count) {
+                if (blocks.items[i + 1].start != blocks.items[i].end) ok = 0;
+                if (blocks.items[i + 1].first_line != blocks.items[i].last_line + 1) ok = 0;
+            }
+        }
+    }
+    if (!ok) {
+        printf("fuzz FAIL: block table does not tile the text (len %zu, %zu blocks)\n", len,
+               blocks.count);
+        xie_blocks_free(&blocks);
+        return 1;
+    }
+
+    xie_display display;
+    xie_display_init(&display);
+    if (xie_display_build(&display, text, len, &blocks) != 0) {
+        printf("fuzz FAIL: display build failed at len %zu\n", len);
+        xie_display_free(&display);
+        xie_blocks_free(&blocks);
+        return 1;
+    }
+    if (display.count != blocks.count) ok = 0;
+
+    for (size_t i = 0; ok && i < display.count; i++) {
+        const xie_display_block *blk = xie_display_ready(&display, i);
+        if (!blk) {
+            ok = 0;
+            break;
+        }
+        /* One display block per source block, same source range: the preview
+         * uses the index as a scroll anchor (ADR-0012). */
+        if (blk->src_start != blocks.items[i].start || blk->src_end != blocks.items[i].end) ok = 0;
+        for (size_t r = 0; ok && r < blk->nrows; r++) {
+            if (blk->rows[r].src_start < blk->src_start) ok = 0;
+            if (blk->rows[r].src_end > blk->src_end) ok = 0;
+            if (blk->rows[r].src_start > blk->rows[r].src_end) ok = 0;
+        }
+    }
+    if (!ok) {
+        printf("fuzz FAIL: display model disagrees with the block table (len %zu, %zu/%zu)\n", len,
+               display.count, blocks.count);
+    }
+
+    xie_display_free(&display);
+    xie_blocks_free(&blocks);
+    return ok ? 0 : 1;
+}
+
+/* A random note body for the index side of the fuzz: links, keys that collide,
+ * code that must not count, and text around them. */
+static size_t fuzz_note_text(char *out, size_t cap, unsigned int r)
+{
+    static const char *const parts[] = {
+        "see [[a]] ",
+        "and [[B]] ",
+        "[[note]] ",
+        "[[target]] ",
+        "[[\xE4\xB8\xAD\xE6\x96\x87]] ",
+        "[[missing]] ",
+        "`[[a]]` ",
+        "```\n[[a]]\n```\n",
+        "plain text ",
+        "[[a|b]] ",
+        "[[ a ]] ",
+        "\n",
+        "## heading ",
+        "- item ",
+        "> quote ",
+    };
+    size_t n = 0;
+    int count = 1 + (int)((r >> 3) % 5);
+    for (int k = 0; k < count; k++) {
+        const char *p = parts[(r >> ((k * 3) % 16)) % (sizeof(parts) / sizeof(parts[0]))];
+        size_t m = strlen(p);
+        if (n + m >= cap) break;
+        memcpy(out + n, p, m);
+        n += m;
+    }
+    out[n] = 0;
+    return n;
+}
+
+/* Incremental index == rebuild from the same final texts (SPEC §7). */
+static int fuzz_index_same(const xie_index *a, const xie_index *b)
+{
+    if (xie_index_count(a) != xie_index_count(b)) return 0;
+
+    for (size_t i = 0; i < FUZZ_NOTES; i++) {
+        const xie_index_note *na = xie_index_find(a, fuzz_paths[i]);
+        const xie_index_note *nb = xie_index_find(b, fuzz_paths[i]);
+        if ((na == NULL) != (nb == NULL)) return 0;
+        if (!na || !nb) continue;
+        if (na->nlinks != nb->nlinks) return 0;
+        for (size_t k = 0; k < na->nlinks; k++) {
+            if (wcscmp(na->links[k].key, nb->links[k].key) != 0) return 0;
+            if (na->links[k].offset != nb->links[k].offset) return 0;
+            if (na->links[k].line_start != nb->links[k].line_start) return 0;
+            if (na->links[k].line_len != nb->links[k].line_len) return 0;
+        }
+    }
+
+    for (size_t i = 0; i < sizeof(fuzz_keys) / sizeof(fuzz_keys[0]); i++) {
+        const xie_index_note *ta = NULL;
+        const xie_index_note *tb = NULL;
+        size_t ca = xie_index_targets(a, fuzz_keys[i], &ta);
+        size_t cb = xie_index_targets(b, fuzz_keys[i], &tb);
+        if (ca != cb) return 0;
+        if ((ta == NULL) != (tb == NULL)) return 0;
+        if (ta && tb && wcscmp(ta->path, tb->path) != 0) return 0;
+    }
+    return 1;
+}
+
+static int fuzz_index_put(xie_index *index, const wchar_t *path, const char *text, size_t len)
+{
+    xie_index_note note;
+    xie_index_note_init(&note);
+    if (xie_index_parse(&note, path, text, len) != 0) {
+        xie_index_note_free(&note);
+        return -1;
+    }
+    if (xie_index_put(index, &note) != 0) {
+        xie_index_note_free(&note);
+        return -1;
+    }
+    return 0;
+}
+
+static int fuzz_index_rebuild(const xie_index *incremental,
+                              char texts[FUZZ_NOTES][FUZZ_NOTE_TEXT_MAX], const size_t *lens)
+{
+    xie_index rebuilt;
+    xie_index_init(&rebuilt);
+    for (size_t i = 0; i < FUZZ_NOTES; i++) {
+        if (fuzz_index_put(&rebuilt, fuzz_paths[i], texts[i], lens[i]) != 0) {
+            xie_index_free(&rebuilt);
+            return -1;
+        }
+    }
+    int same = fuzz_index_same(incremental, &rebuilt);
+    if (!same) printf("fuzz FAIL: incremental index differs from a full rebuild\n");
+    xie_index_free(&rebuilt);
+    return same ? 0 : 1;
+}
+
+static void fuzz_format_mb(unsigned long long bytes, char *out, size_t cap)
+{
+    _snprintf(out, cap, "%.1f MB", (double)bytes / (1024.0 * 1024.0));
+    out[cap - 1] = 0;
+}
+
+/* The fuzz entry point. `seconds` is the wall-clock budget (600 for the
+ * acceptance run, 30 for the commit gate). Returns 0 when the whole run held
+ * every invariant and the memory envelope stayed flat. */
+static int test_fuzz(double seconds)
+{
+    static const char seed_text[] = "# fuzz\n"
+                                    "\n"
+                                    "A paragraph with \xE4\xB8\xAD\xE6\x96\x87 text and [[a]].\n"
+                                    "\n"
+                                    "- one\n"
+                                    "- two\n"
+                                    "\n"
+                                    "> quote\n"
+                                    "\n"
+                                    "```\n"
+                                    "code [[note]]\n"
+                                    "```\n"
+                                    "\n"
+                                    "| a | b |\n"
+                                    "|---|---|\n"
+                                    "| 1 | 2 |\n"
+                                    "\n"
+                                    "---\n";
+
+    fuzz_state s;
+    ZeroMemory(&s, sizeof(s));
+    s.rng = 0x9E3779B9u ^ (unsigned int)GetCurrentProcessId();
+    s.now = 1000;
+
+    xie_buffer buffer;
+    xie_buf_init(&buffer);
+    if (xie_buf_set(&buffer, seed_text, sizeof(seed_text) - 1) != 0) return 1;
+    xie_undo undo;
+    xie_undo_init(&undo);
+
+    char texts[FUZZ_NOTES][FUZZ_NOTE_TEXT_MAX];
+    size_t lens[FUZZ_NOTES];
+    xie_index incremental;
+    xie_index_init(&incremental);
+    for (size_t i = 0; i < FUZZ_NOTES; i++) {
+        lens[i] = fuzz_note_text(texts[i], FUZZ_NOTE_TEXT_MAX, fuzz_next(&s.rng));
+        if (fuzz_index_put(&incremental, fuzz_paths[i], texts[i], lens[i]) != 0) {
+            printf("fuzz FAIL: could not seed the index\n");
+            xie_index_free(&incremental);
+            xie_undo_free(&undo);
+            xie_buf_free(&buffer);
+            return 1;
+        }
+    }
+
+    /* The origin of the current undo cycle. Bounded by FUZZ_TEXT_MAX. */
+    char *origin = (char *)malloc(FUZZ_TEXT_MAX + 1);
+    if (!origin) {
+        printf("fuzz FAIL: out of memory\n");
+        xie_index_free(&incremental);
+        xie_undo_free(&undo);
+        xie_buf_free(&buffer);
+        return 1;
+    }
+    size_t origin_len = buffer.len;
+    memcpy(origin, buffer.data ? buffer.data : "", origin_len);
+
+    char baseline_text[32], max_text[32], final_text[32];
+    unsigned long long baseline = 0, max_private = 0, final_private = 0;
+    unsigned long long handles_before = fuzz_handle_count();
+    unsigned long long handles_after = handles_before;
+    size_t edits_in_cycle = 0;
+
+    LARGE_INTEGER freq, t0;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t0);
+    double next_sample = 0.0;
+    double next_report = 5.0;
+
+    int rc = 0;
+    printf("fuzz: %.0f s budget, seed 0x%08x\n", seconds, s.rng);
+    fflush(stdout);
+
+    for (;;) {
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        double elapsed = (double)(now.QuadPart - t0.QuadPart) / (double)freq.QuadPart;
+        if (elapsed >= seconds) break;
+
+        if (fuzz_edit(&s, &undo, &buffer) != 0) {
+            printf("fuzz FAIL: edit %zu could not be recorded\n", s.edits);
+            rc = 1;
+            break;
+        }
+        s.edits++;
+
+        if (s.iterations % FUZZ_BLOCK_EVERY == 0) {
+            if (fuzz_check_text(buffer.data ? buffer.data : "", buffer.len) != 0) {
+                rc = 1;
+                break;
+            }
+            s.block_checks++;
+        }
+
+        if (s.iterations % FUZZ_INDEX_EVERY == 0) {
+            size_t slot = (size_t)(fuzz_next(&s.rng) >> 8) % FUZZ_NOTES;
+            lens[slot] = fuzz_note_text(texts[slot], FUZZ_NOTE_TEXT_MAX, fuzz_next(&s.rng));
+            if (fuzz_index_put(&incremental, fuzz_paths[slot], texts[slot], lens[slot]) != 0) {
+                printf("fuzz FAIL: incremental index update %zu failed\n", s.iterations);
+                rc = 1;
+                break;
+            }
+        }
+        if (s.iterations % FUZZ_INDEX_REBUILD_EVERY == 0) {
+            int same = fuzz_index_rebuild(&incremental, texts, lens);
+            if (same != 0) {
+                rc = 1;
+                break;
+            }
+            s.index_rebuilds++;
+        }
+
+        /* Undo back to the cycle's origin, then redo to where we were: the
+         * two directions are held to the same standard. A reset afterwards
+         * bounds the history, so a leak cannot hide behind "the history is
+         * supposed to grow". */
+        edits_in_cycle++;
+        if (edits_in_cycle >= FUZZ_UNDO_BATCH) {
+            char *latest = (char *)malloc(FUZZ_TEXT_MAX + 1);
+            if (!latest) {
+                printf("fuzz FAIL: out of memory for the redo copy\n");
+                rc = 1;
+                break;
+            }
+            size_t latest_len = buffer.len;
+            memcpy(latest, buffer.data ? buffer.data : "", latest_len);
+
+            size_t undone = 0;
+            while (xie_undo_apply(&undo, &buffer, 0, NULL) == 0) undone++;
+            if (!fuzz_bytes_are(&buffer, origin, origin_len)) {
+                printf(
+                    "fuzz FAIL: undo to the origin is not byte-identical (%zu edits, %zu undone)\n",
+                    edits_in_cycle, undone);
+                free(latest);
+                rc = 1;
+                break;
+            }
+            while (xie_undo_apply(&undo, &buffer, 1, NULL) == 0) {
+            }
+            if (!fuzz_bytes_are(&buffer, latest, latest_len)) {
+                printf("fuzz FAIL: redo to the latest state is not byte-identical\n");
+                free(latest);
+                rc = 1;
+                break;
+            }
+            free(latest);
+            xie_undo_reset(&undo);
+            s.undo_cycles++;
+
+            origin_len = buffer.len;
+            memcpy(origin, buffer.data ? buffer.data : "", origin_len);
+            edits_in_cycle = 0;
+        }
+
+        s.iterations++;
+
+        if (elapsed >= next_sample) {
+            unsigned long long bytes = 0;
+            if (fuzz_private_bytes(&bytes) != 0) {
+                printf("fuzz FAIL: could not read process memory\n");
+                rc = 1;
+                break;
+            }
+            final_private = bytes;
+            /* The first three seconds are warm-up: heaps and the CRT settle
+             * from a cold start. Only the envelope after that is the leak
+             * signal. */
+            if (elapsed * 1000.0 >= (double)FUZZ_WARMUP_MS) {
+                if (baseline == 0) baseline = bytes;
+                if (bytes > max_private) max_private = bytes;
+            }
+            next_sample = elapsed + 0.25;
+        }
+
+        if (elapsed >= next_report) {
+            fuzz_format_mb(final_private, final_text, sizeof(final_text));
+            printf("fuzz: %.0f s, %zu edits, %zu block checks, %zu undo cycles, private %s\n",
+                   elapsed, s.edits, s.block_checks, s.undo_cycles, final_text);
+            fflush(stdout);
+            next_report += 5.0;
+        }
+    }
+
+    free(origin);
+
+    if (rc == 0) {
+        /* One last check on the final text, plus the undo cycle that is in
+         * progress: the budget can end mid-cycle, and the origin promise must
+         * hold for the text as it stands. */
+        if (fuzz_check_text(buffer.data ? buffer.data : "", buffer.len) != 0) rc = 1;
+    }
+
+    handles_after = fuzz_handle_count();
+
+    if (rc == 0) {
+        if (baseline == 0 || max_private == 0) {
+            printf("fuzz FAIL: the run was too short to sample memory after warm-up\n");
+            rc = 1;
+        } else if (max_private - baseline > FUZZ_LEAK_BUDGET_BYTES) {
+            rc = 1;
+        } else if (handles_after > handles_before + 4) {
+            rc = 1;
+        }
+    }
+
+    if (rc == 0) {
+        fuzz_format_mb(baseline, baseline_text, sizeof(baseline_text));
+        fuzz_format_mb(max_private, max_text, sizeof(max_text));
+        fuzz_format_mb(final_private, final_text, sizeof(final_text));
+        printf("fuzz: %zu edits, %zu block checks, %zu undo cycles, %zu index rebuilds\n", s.edits,
+               s.block_checks, s.undo_cycles, s.index_rebuilds);
+        printf("fuzz: private baseline %s, peak %s, final %s; handles %llu -> %llu\n",
+               baseline_text, max_text, final_text, handles_before, handles_after);
+        printf("fuzz OK\n");
+    } else if (baseline != 0) {
+        fuzz_format_mb(baseline, baseline_text, sizeof(baseline_text));
+        fuzz_format_mb(max_private, max_text, sizeof(max_text));
+        fuzz_format_mb(final_private, final_text, sizeof(final_text));
+        printf("fuzz FAIL: memory baseline %s, peak %s, final %s (budget %llu MB growth), "
+               "handles %llu -> %llu\n",
+               baseline_text, max_text, final_text,
+               (unsigned long long)(FUZZ_LEAK_BUDGET_BYTES / (1024ull * 1024ull)), handles_before,
+               handles_after);
+    }
+
+    xie_index_free(&incremental);
+    xie_undo_free(&undo);
+    xie_buf_free(&buffer);
+    return rc;
+}
+
+int main(int argc, char **argv)
+{
+    /* `test_core --fuzz [seconds]` is the headless fuzz (SPEC §7). No argument
+     * means the ten-minute acceptance run. */
+    if (argc >= 2 && strcmp(argv[1], "--fuzz") == 0) {
+        double seconds = 600.0;
+        if (argc >= 3) {
+            char *end = NULL;
+            double value = strtod(argv[2], &end);
+            if (end && *end == 0 && value > 0.0) seconds = value;
+        }
+        return test_fuzz(seconds);
+    }
+
     test_kinds();
     test_heading_levels();
     test_list_marker();

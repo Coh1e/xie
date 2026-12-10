@@ -17,6 +17,7 @@
 #include <wchar.h>
 #include <windowsx.h>
 #include <wincodec.h>
+#include <psapi.h>
 
 #define XIE_CLASS_NAME L"XieMainWindow"
 #define XIE_SIDEBAR_W 240.0f
@@ -29,6 +30,15 @@
 #define XIE_SMOKE_TREE_TIMEOUT 10000 /* safety net only; latency is --bench's job */
 #define XIE_IDC_ARROW 32512          /* MAKEINTRESOURCEW(IDC_ARROW) */
 #define XIE_IDC_IBEAM 32513          /* MAKEINTRESOURCEW(IDC_IBEAM) */
+
+/* File-menu command ids. Recent entries occupy the next ten ids in list order,
+ * so one dispatch handles them all (ticket #9). */
+#define XIE_CMD_OPEN 100
+#define XIE_CMD_SAVE 101
+#define XIE_CMD_SAVE_AS 102
+#define XIE_CMD_EXIT 103
+#define XIE_CMD_RECENT_BASE 200
+#define XIE_CMD_RECENT_CLEAR 210 /* after the ten recent slots */
 
 /* The palette. File scope because --smoke's pixel probe asserts against the
  * same values the window draws with; k_bg is the clear colour. */
@@ -58,6 +68,7 @@ typedef struct {
     xie_panels *panels; /* backlink panel + Ctrl+P (ADR-0014) */
     xie_settings settings;
     WCHAR settings_path[XIE_PATH_MAX];
+    HMENU menu;   /* the File menu, rebuilt when the recent list changes */
     int headless; /* --smoke/--bench/--shot: no settings, no worker */
     int settings_error_shown;
     double open_ms; /* last open, up to the first paint (F12 overlay) */
@@ -78,7 +89,10 @@ static int app_sidebar_at(float dip_x)
 }
 
 /* Defined near the bench harness at the bottom; --bench calls it. */
-static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt);
+static int xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt);
+static int xie_bench_frames(IDWriteFactory *dw, IDWriteTextFormat *fmt);
+static int xie_bench_memory(IDWriteFactory *dw, IDWriteTextFormat *fmt);
+static double xie_bench_cold_start(void);
 static int xie_bench_vault(void);
 static double open_now_ms(void);
 static void app_error(LPCWSTR what, DWORD err);
@@ -491,6 +505,169 @@ static int app_save_settings(void)
     return -1;
 }
 
+/* Copy `path` into `out` for a menu label, escaping '&' (a mnemonic marker)
+ * and collapsing an over-long path from the left. Returns 0 on success. */
+static int app_menu_path_label(const wchar_t *path, wchar_t *out, size_t cap)
+{
+    if (!path || !out || cap == 0) return -1;
+    size_t n = wcslen(path);
+    const wchar_t *src = path;
+    if (n > 60) src = path + (n - 60); /* the file name is the interesting end */
+
+    size_t used = 0;
+    if (src != path && used + 3 < cap) {
+        out[used++] = L'\u2026'; /* … */
+    }
+    for (; *src && used + 2 < cap; src++) {
+        if (*src == L'&' && used + 3 < cap) out[used++] = L'&';
+        out[used++] = *src;
+    }
+    out[used] = 0;
+    return 0;
+}
+
+/* Build the File menu, including the recent-file submenu. Returns NULL when the
+ * menus cannot be allocated; the window then runs without a menu bar. */
+static HMENU app_menu_build(void)
+{
+    HMENU bar = CreateMenu();
+    HMENU file = CreatePopupMenu();
+    if (!bar || !file) {
+        if (bar) DestroyMenu(bar);
+        if (file) DestroyMenu(file);
+        return NULL;
+    }
+
+    AppendMenuW(file, MF_STRING, XIE_CMD_OPEN, L"\u6253\u5F00(&O)...\tCtrl+O");
+    HMENU recent = CreatePopupMenu();
+    if (recent) {
+        if (g.settings.nrecent == 0) {
+            AppendMenuW(recent, MF_STRING | MF_GRAYED, 0, L"\uFF08\u7A7A\uFF09"); /* （空） */
+        } else {
+            wchar_t label[200];
+            for (size_t i = 0; i < g.settings.nrecent; i++) {
+                if (app_menu_path_label(g.settings.recent[i], label, 200) == 0) {
+                    AppendMenuW(recent, MF_STRING, XIE_CMD_RECENT_BASE + i, label);
+                }
+            }
+            AppendMenuW(recent, MF_SEPARATOR, 0, NULL);
+            AppendMenuW(recent, MF_STRING, XIE_CMD_RECENT_CLEAR,
+                        L"\u6E05\u9664\u6700\u8FD1\u6587\u4EF6(&C)"); /* 清除最近文件 */
+        }
+        AppendMenuW(file, MF_POPUP, (UINT_PTR)recent,
+                    L"\u6700\u8FD1\u6587\u4EF6(&R)"); /* 最近文件 */
+    }
+    AppendMenuW(file, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(file, MF_STRING, XIE_CMD_SAVE, L"\u4FDD\u5B58(&S)\tCtrl+S"); /* 保存 */
+    AppendMenuW(file, MF_STRING, XIE_CMD_SAVE_AS,
+                L"\u53E6\u5B58\u4E3A(&A)...\tCtrl+Shift+S"); /* 另存为 */
+    AppendMenuW(file, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(file, MF_STRING, XIE_CMD_EXIT, L"\u9000\u51FA(&X)"); /* 退出 */
+    AppendMenuW(bar, MF_POPUP, (UINT_PTR)file, L"\u6587\u4EF6(&F)"); /* 文件 */
+
+    return bar;
+}
+
+/* Replace the window's menu with one built from the current settings. Called at
+ * startup and whenever the recent list changes. */
+static void app_menu_refresh(HWND hwnd)
+{
+    if (!hwnd) return;
+    HMENU menu = app_menu_build();
+    if (!menu) return;
+    HMENU old = g.menu;
+    SetMenu(hwnd, menu);
+    g.menu = menu;
+    if (old) DestroyMenu(old);
+    DrawMenuBar(hwnd);
+}
+
+/* Remember a file the user opened. The most recent ten are kept in the INI; a
+ * failed save must not turn into a second error dialog, so it is best-effort
+ * here (`app_save_settings` reports once per session). */
+static void app_record_recent(const WCHAR *path)
+{
+    if (!path || !*path) return;
+    if (xie_settings_add_recent(&g.settings, path) != 0) return;
+    if (!g.headless) app_save_settings();
+    app_menu_refresh(g.hwnd);
+}
+
+/* Save the window's restore rect and maximized flag into the settings struct.
+ * GetWindowPlacement gives the normal rect even while the window is maximized
+ * or minimized, which is what "restore to where it was" needs. */
+static void app_save_geometry(HWND hwnd)
+{
+    WINDOWPLACEMENT wp;
+    ZeroMemory(&wp, sizeof(wp));
+    wp.length = sizeof(wp);
+    if (!GetWindowPlacement(hwnd, &wp)) return;
+
+    const RECT *rc = &wp.rcNormalPosition;
+    xie_settings_set_window(&g.settings, rc->left, rc->top, rc->right - rc->left,
+                            rc->bottom - rc->top, wp.showCmd == SW_SHOWMAXIMIZED);
+}
+
+/* Bring a saved rect back onto a monitor. A profile copied from another machine
+ * (or a removed second screen) can point at coordinates that no longer exist;
+ * clamping to the nearest work area keeps the window reachable instead of
+ * opening it off-screen. */
+static void app_clamp_window_rect(RECT *rc)
+{
+    int w = rc->right - rc->left;
+    int h = rc->bottom - rc->top;
+    if (w < 480) w = 480;
+    if (h < 320) h = 320;
+
+    MONITORINFO mi;
+    ZeroMemory(&mi, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    HMONITOR mon = MonitorFromRect(rc, MONITOR_DEFAULTTONEAREST);
+    if (!mon || !GetMonitorInfoW(mon, &mi)) {
+        rc->left = 40;
+        rc->top = 40;
+        rc->right = rc->left + w;
+        rc->bottom = rc->top + h;
+        return;
+    }
+
+    const RECT *work = &mi.rcWork;
+    int work_w = work->right - work->left;
+    int work_h = work->bottom - work->top;
+    if (w > work_w) w = work_w;
+    if (h > work_h) h = work_h;
+
+    int left = rc->left;
+    int top = rc->top;
+    if (left + w > work->right) left = work->right - w;
+    if (left < work->left) left = work->left;
+    if (top + h > work->bottom) top = work->bottom - h;
+    if (top < work->top) top = work->top;
+
+    rc->left = left;
+    rc->top = top;
+    rc->right = left + w;
+    rc->bottom = top + h;
+}
+
+/* Apply the saved rect. The maximized state is applied after ShowWindow (see
+ * xie_window_run): showing the window is the caller's decision, not this
+ * function's. */
+static void app_restore_geometry(HWND hwnd)
+{
+    if (g.settings.win_width <= 0 || g.settings.win_height <= 0) return;
+
+    RECT rc;
+    rc.left = g.settings.win_left;
+    rc.top = g.settings.win_top;
+    rc.right = rc.left + g.settings.win_width;
+    rc.bottom = rc.top + g.settings.win_height;
+    app_clamp_window_rect(&rc);
+
+    SetWindowPos(hwnd, NULL, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 /* Re-apply the persisted collapse set. Called after a root reload so choosing
  * the same root again (or returning to a drive) does not silently expand
  * everything. */
@@ -604,6 +781,10 @@ static int app_open_path(const WCHAR *path)
 
     app_load_image(path, &img, &state);
     xie_file_image_free(&img);
+
+    /* A successfully opened file is what "recent" means; a failed open must
+     * not leave an entry that cannot be opened. */
+    app_record_recent(path);
 
     /* The first frame is the WM_PAINT that follows; record what happened up to
      * here so the F12 overlay can show it against the 100 ms budget. */
@@ -1113,7 +1294,13 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         xie_ed_set_text(&g.ed, kSample, sizeof(kSample) - 1);
         g.preview_on = 0;
         xie_pv_init(&g.pv, &g.ed, g.dw_factory);
-        if (!g.headless) app_start_vault();
+        if (!g.headless) {
+            app_start_vault();
+            /* The settings file was just loaded: put the window back where it
+             * was and give it the File menu (ticket #9). */
+            app_restore_geometry(hwnd);
+            app_menu_refresh(hwnd);
+        }
         app_layout_viewport();
         app_refresh_title();
         SetTimer(hwnd, XIE_TIMER_CARET, 530, NULL);
@@ -1135,6 +1322,46 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case XIE_WM_CHOOSE_VAULT:
         app_choose_vault();
         return 0;
+
+    case WM_COMMAND: {
+        UINT id = LOWORD(wp);
+        if (id >= XIE_CMD_RECENT_BASE && id < XIE_CMD_RECENT_BASE + XIE_SETTINGS_RECENT_MAX) {
+            size_t index = (size_t)(id - XIE_CMD_RECENT_BASE);
+            if (index < g.settings.nrecent) {
+                if (app_open_path(g.settings.recent[index]) == 0 && g.preview_on) {
+                    app_sync_preview_to_editor();
+                }
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        switch (id) {
+        case XIE_CMD_OPEN:
+            app_cmd_open();
+            if (g.preview_on) app_sync_preview_to_editor();
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case XIE_CMD_SAVE:
+            app_cmd_save();
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case XIE_CMD_SAVE_AS:
+            app_cmd_save_as();
+            if (g.preview_on) app_sync_preview_to_editor();
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case XIE_CMD_RECENT_CLEAR:
+            xie_settings_clear_recent(&g.settings);
+            if (!g.headless) app_save_settings();
+            app_menu_refresh(hwnd);
+            return 0;
+        case XIE_CMD_EXIT:
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            return 0;
+        default:
+            return 0;
+        }
+    }
 
     case WM_SIZE:
         app_layout_viewport();
@@ -1527,6 +1754,17 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_DESTROY:
         KillTimer(hwnd, XIE_TIMER_CARET);
+        if (g.menu) {
+            SetMenu(hwnd, NULL);
+            DestroyMenu(g.menu);
+            g.menu = NULL;
+        }
+        /* Persist the window's place before the settings struct is freed. A
+         * headless window has no settings file. */
+        if (!g.headless) {
+            app_save_geometry(hwnd);
+            app_save_settings();
+        }
         xie_tree_destroy(g.tree);
         g.tree = NULL;
         xie_panels_destroy(g.panels);
@@ -1688,10 +1926,51 @@ static int xie_smoke_settings(void)
     if (xie_settings_load(&a, path) != 0) rc = 1;
     if (a.root) rc = 2;
     if (a.ncollapsed != 0) rc = 3;
+    /* First launch: nothing remembered yet. A saved width is what makes the
+     * window restore a rect; zero must stay "use the default". */
+    if (a.nrecent != 0) rc = 44;
+    if (a.win_width != 0 || a.win_height != 0 || a.win_maximized != 0) rc = 45;
 
     if (xie_settings_set_root(&a, L"C:\\Notes") != 0) rc = 4;
     if (xie_settings_add_collapsed(&a, L"dir\\sub") != 0) rc = 5;
     if (xie_settings_add_collapsed(&a, L"\u4E2D\u6587\\\u76EE\u5F55") != 0) rc = 6;
+
+    /* Window geometry (M5): a screen rect plus the maximized flag. A negative
+     * left is legal on a multi-monitor desktop, which is why the file stores it
+     * as text rather than through the unsigned profile-int API. */
+    if (xie_settings_set_window(&a, -120, 40, 1200, 800, 1) != 0) rc = 24;
+    if (a.win_left != -120 || a.win_top != 40 || a.win_width != 1200 || a.win_height != 800 ||
+        a.win_maximized != 1)
+        rc = 25;
+
+    /* Recent files: newest first; re-opening a file moves its entry to the
+     * front instead of duplicating it, and a case-only difference is the same
+     * Windows path. The stored spelling is kept. */
+    if (xie_settings_add_recent(&a, L"C:\\Notes\\one.md") != 0) rc = 26;
+    if (xie_settings_add_recent(&a, L"D:\\Books\\two.md") != 0) rc = 27;
+    if (xie_settings_add_recent(&a, L"c:\\notes\\ONE.md") != 0) rc = 28;
+    if (a.nrecent != 2) rc = 29;
+    if (a.nrecent == 2 && _wcsicmp(a.recent[0], L"C:\\Notes\\one.md") != 0) rc = 30;
+    if (a.nrecent == 2 && wcscmp(a.recent[1], L"D:\\Books\\two.md") != 0) rc = 31;
+
+    /* The list is bounded; the oldest entry falls off, never the newest. */
+    for (int i = 0; i < XIE_SETTINGS_RECENT_MAX + 4; i++) {
+        wchar_t p[64];
+        _snwprintf(p, 64, L"C:\\Notes\\r%02d.md", i);
+        p[63] = 0;
+        if (xie_settings_add_recent(&a, p) != 0) rc = 32;
+    }
+    if (a.nrecent != XIE_SETTINGS_RECENT_MAX) rc = 33;
+    if (a.nrecent == XIE_SETTINGS_RECENT_MAX && wcscmp(a.recent[0], L"C:\\Notes\\r13.md") != 0)
+        rc = 34;
+
+    /* A non-ASCII path must survive the profile API as Unicode (the BOM
+     * check below is the same property at the file level). */
+    if (xie_settings_add_recent(&a, L"C:\\\u4E2D\u6587\\\u7B14\u8BB0.md") != 0) rc = 35;
+    if (a.nrecent != XIE_SETTINGS_RECENT_MAX ||
+        wcscmp(a.recent[0], L"C:\\\u4E2D\u6587\\\u7B14\u8BB0.md") != 0)
+        rc = 36;
+
     if (xie_settings_save(&a, path) != 0) rc = 7;
 
     /* The file starts with a UTF-16LE BOM so the profile API stays Unicode on
@@ -1727,6 +2006,19 @@ static int xie_smoke_settings(void)
     if (b.ncollapsed != 2 || wcscmp(b.collapsed[0], L"dir\\sub") != 0) rc = 11;
     if (b.ncollapsed != 2 || wcscmp(b.collapsed[1], L"\u4E2D\u6587\\\u76EE\u5F55") != 0) rc = 12;
 
+    /* Geometry and recent files come back byte-identical, with the newest
+     * entry first and the non-ASCII path intact. */
+    if (b.win_left != -120 || b.win_top != 40 || b.win_width != 1200 || b.win_height != 800 ||
+        b.win_maximized != 1)
+        rc = 37;
+    if (b.nrecent != XIE_SETTINGS_RECENT_MAX) rc = 38;
+    if (b.nrecent == XIE_SETTINGS_RECENT_MAX &&
+        wcscmp(b.recent[0], L"C:\\\u4E2D\u6587\\\u7B14\u8BB0.md") != 0)
+        rc = 39;
+    if (b.nrecent == XIE_SETTINGS_RECENT_MAX &&
+        wcscmp(b.recent[XIE_SETTINGS_RECENT_MAX - 1], L"C:\\Notes\\r05.md") != 0)
+        rc = 40;
+
     /* Reconfigure: a smaller collapse set must not leave the old entries
      * behind, and the root change must win. */
     if (xie_settings_set_root(&b, L"D:\\Books") != 0) rc = 13;
@@ -1741,6 +2033,13 @@ static int xie_smoke_settings(void)
     if (!c.root || wcscmp(c.root, L"D:\\Books") != 0) rc = 17;
     if (c.ncollapsed != 1) rc = 18;
     if (c.ncollapsed == 1 && wcscmp(c.collapsed[0], L"only") != 0) rc = 19;
+
+    /* The reconfiguration changed the vault but must not lose the geometry or
+     * the recent list: they belong to the window, not to a vault. */
+    if (c.win_width != 1200 || c.win_height != 800 || c.win_maximized != 1) rc = 41;
+    if (c.nrecent != XIE_SETTINGS_RECENT_MAX) rc = 42;
+    xie_settings_clear_recent(&c);
+    if (c.nrecent != 0 || c.recent != NULL) rc = 43;
     xie_settings_free(&c);
 
     DeleteFileW(path);
@@ -2660,6 +2959,74 @@ static int xie_smoke_window_keys(void)
     g.hwnd = NULL;
 
     if (rc) printf("window-keys smoke: check %d failed\n", rc);
+    return rc;
+}
+
+/* Ticket #9: the two things the window remembers across a restart. Runs on a
+ * real (hidden) window so it exercises the paths the window uses: the File
+ * menu drives WM_COMMAND, and the geometry goes through SetWindowPos /
+ * GetWindowPlacement, not a copy of their arithmetic. */
+static int xie_smoke_window_state(void)
+{
+    int rc = 0;
+    HINSTANCE inst = GetModuleHandleW(NULL);
+    if (!app_register_class(inst) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return 1;
+
+    WCHAR doc[MAX_PATH];
+    if (app_scratch_path(doc, MAX_PATH, L"xie-smoke-recent.md") != 0) return 2;
+    if (smoke_put(doc, "# recent\n", 9) != 0) return 2;
+
+    xie_settings_free(&g.settings);
+    xie_settings_init(&g.settings);
+
+    HWND hwnd = CreateWindowExW(0, XIE_CLASS_NAME, L"xie-smoke-state", WS_OVERLAPPEDWINDOW, 120, 80,
+                                900, 620, NULL, NULL, inst, NULL);
+    if (!hwnd) return 3;
+
+    /* Geometry round trip: apply a saved rect, then save the moved one. */
+    if (xie_settings_set_window(&g.settings, 77, 33, 640, 480, 0) != 0) rc = 4;
+    app_restore_geometry(hwnd);
+    RECT got;
+    GetWindowRect(hwnd, &got);
+    if (got.left != 77 || got.top != 33 || got.right - got.left != 640 ||
+        got.bottom - got.top != 480)
+        rc = 5;
+
+    SetWindowPos(hwnd, NULL, 200, 150, 700, 500, SWP_NOZORDER | SWP_NOACTIVATE);
+    app_save_geometry(hwnd);
+    if (g.settings.win_left != 200 || g.settings.win_top != 150 || g.settings.win_width != 700 ||
+        g.settings.win_height != 500 || g.settings.win_maximized != 0)
+        rc = 6;
+
+    /* A recent file is one menu entry, and its command opens the document. */
+    if (xie_settings_add_recent(&g.settings, doc) != 0) rc = 7;
+    app_menu_refresh(hwnd);
+    HMENU bar = GetMenu(hwnd);
+    if (!bar || GetMenuItemCount(bar) != 1) rc = 8;
+    HMENU file = bar ? GetSubMenu(bar, 0) : NULL;
+    if (!file) rc = 9;
+    /* 打开…, 最近文件, separator, 保存, 另存为…, separator, 退出 */
+    HMENU recent = file ? GetSubMenu(file, 1) : NULL;
+    /* One file, separator, 清除最近文件. */
+    if (!recent || GetMenuItemCount(recent) != 3) rc = 10;
+    UINT id = recent ? GetMenuItemID(recent, 0) : 0;
+    if (id < XIE_CMD_RECENT_BASE) rc = 11;
+
+    SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(id, 0), 0);
+    if (!g.doc.path || _wcsicmp(g.doc.path, doc) != 0) rc = 12;
+    if (!ed_is(&g.ed, "# recent\n")) rc = 13;
+
+    /* Reopening the remembered file must not duplicate it in the list. */
+    if (g.settings.nrecent != 1) rc = 14;
+
+    /* 清除最近文件 is the list's other command; it must empty it. */
+    SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(XIE_CMD_RECENT_CLEAR, 0), 0);
+    if (g.settings.nrecent != 0) rc = 15;
+
+    DestroyWindow(hwnd);
+    g.hwnd = NULL;
+    DeleteFileW(doc);
+    if (rc) printf("window-state smoke: check %d failed\n", rc);
     return rc;
 }
 
@@ -3791,6 +4158,12 @@ int xie_smoke(void)
         return 17;
     }
 
+    /* Recent files and window geometry (ticket #9), on a real hidden window. */
+    if (xie_smoke_window_state() != 0) {
+        CoUninitialize();
+        return 27;
+    }
+
     if (SUCCEEDED(app_create_devices())) {
         rc = 0;
         xie_editor ed;
@@ -4155,18 +4528,43 @@ int xie_bench(void)
 
     g.dpi = 96;
     g.scale = 1.0f;
+
+    /* First, because the number is "process start to window ready". It creates
+     * and destroys a hidden window, which also proves the real WM_CREATE path
+     * still works before the rest of the bench runs. */
+    double cold_ms = xie_bench_cold_start();
+    printf("      cold start: %.1f ms\n", cold_ms);
+
     if (FAILED(app_create_devices())) {
         CoUninitialize();
         return 2;
     }
 
-    xie_ed_bench(g.dw_factory, g.fmt_body);
-    xie_bench_open(g.dw_factory, g.fmt_body);
+    int ed_rc = xie_ed_bench(g.dw_factory, g.fmt_body);
+    int open_rc = xie_bench_open(g.dw_factory, g.fmt_body);
+    int frames_rc = xie_bench_frames(g.dw_factory, g.fmt_body);
+    int memory_rc = xie_bench_memory(g.dw_factory, g.fmt_body);
     int vault_rc = xie_bench_vault();
+
+    /* bench.txt has one labelled table per SPEC §3 criterion; check.ps1 reads
+     * the labels, not positions. */
+    FILE *f = fopen("bench.txt", "a");
+    if (f) {
+        fprintf(f, "\n%8s %11s\n", "cold", "start_ms");
+        fprintf(f, "%8s %11.2f\n", "start", cold_ms);
+        fclose(f);
+    }
 
     app_release_all();
     CoUninitialize();
-    return vault_rc;
+
+    int rc = vault_rc;
+    if (cold_ms < 0.0 || cold_ms > 300.0) rc = 1;
+    if (ed_rc != 0) rc = 1;
+    if (open_rc != 0) rc = 1;
+    if (frames_rc != 0) rc = 1;
+    if (memory_rc != 0) rc = 1;
+    return rc;
 }
 /* -------------------------------------------------- vault benchmark */
 
@@ -4371,45 +4769,500 @@ static double open_now_ms(void)
     return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
 }
 
+/* A document with `lines` lines and about `bytes` bytes, CRLF, cycling through
+ * the block kinds the scanner has. SPEC §3 asks for "1 MB / 30k lines"; the old
+ * bench built 89k short paragraph lines, which is a different block table (and
+ * a different layout cache). Fixed-width lines keep the line count exact. */
+static char *bench_document(size_t bytes, size_t lines, size_t *out_len)
+{
+    if (!out_len || lines == 0) return NULL;
+    size_t cap = bytes + lines * 40 + 256;
+    char *text = (char *)malloc(cap);
+    if (!text) return NULL;
+
+    static const char *const prefixes[] = {"# Heading ", "- item ",  "> quote ",
+                                           "paragraph ", "#### h4 ", "---- "};
+    size_t n = 0;
+    for (size_t i = 0; i < lines; i++) {
+        if (n + 64 >= cap) break;
+        const char *prefix = prefixes[i % (sizeof(prefixes) / sizeof(prefixes[0]))];
+        int written = _snprintf(text + n, cap - n, "%s%05zu", prefix, i);
+        if (written < 0) break;
+        size_t len = (size_t)written;
+        /* 33 bytes + CRLF = 35 bytes: 30k lines is ~1.0 MB, and the line does
+         * not wrap at the 900-DIP viewport. */
+        while (len < 33) text[n + len++] = (char)('a' + (int)(i % 26));
+        text[n + len++] = '\r';
+        text[n + len++] = '\n';
+        n += len;
+    }
+    text[n] = 0;
+    *out_len = n;
+    return text;
+}
+
+static int bench_double_cmp(const void *a, const void *b)
+{
+    double x = *(const double *)a;
+    double y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+/* Nearest-rank percentile of an already sorted array, p in (0, 1]. */
+static double bench_percentile(const double *sorted, size_t n, double p)
+{
+    if (n == 0) return 0.0;
+    size_t index = (size_t)(p * (double)n + 0.999999);
+    if (index >= n) index = n - 1;
+    return sorted[index];
+}
+
+static void bench_paint_source(xie_editor *ed, offscreen *off, const xie_palette *pal)
+{
+    ID2D1RenderTarget_BeginDraw(off->rt);
+    ID2D1RenderTarget_Clear(off->rt, &k_bg);
+    xie_ed_paint(ed, off->rt, pal, XIE_TEXT_X, XIE_TEXT_Y);
+    ID2D1RenderTarget_EndDraw(off->rt, NULL, NULL);
+}
+
+/* SPEC §3 "keystroke -> screen (P95) <= 16 ms" and "stable 60 fps while
+ * scrolling". A frame is timed as the work one frame does: the edit or scroll,
+ * the lazy block table and viewport layouts, then a real paint into a 900x620
+ * target. Percentiles over 200 samples, because an average hides the slow
+ * frame a user actually feels (CODING_STANDARDS §2). */
+static int xie_bench_frames(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    size_t len = 0;
+    char *text = bench_document(1024u * 1024u, 30000, &len);
+    if (!text) return 1;
+
+    xie_editor ed;
+    xie_ed_init(&ed, dw, fmt);
+    xie_ed_set_text(&ed, text, len);
+    free(text);
+    xie_ed_viewport(&ed, 900.0f, 600.0f);
+    ed.caret = ed.anchor = 0;
+    ed.caret_on = 1;
+
+    offscreen off;
+    if (app_offscreen_new(900, 620, &off) != 0) {
+        xie_ed_free(&ed);
+        return 1;
+    }
+    xie_palette pal;
+    app_make_palette(off.rt, &pal);
+
+    /* Warm-up: block table, viewport layouts, glyph cache. */
+    for (int i = 0; i < 3; i++) {
+        xie_ed_prepare_view(&ed);
+        bench_paint_source(&ed, &off, &pal);
+    }
+
+    enum { SAMPLES = 200 };
+    double keys[SAMPLES];
+    for (size_t i = 0; i < SAMPLES; i++) {
+        double t0 = open_now_ms();
+        xie_ed_char(&ed, L'a');
+        xie_ed_prepare_view(&ed);
+        bench_paint_source(&ed, &off, &pal);
+        keys[i] = open_now_ms() - t0;
+    }
+
+    ed.scroll = 0.0f;
+    xie_ed_prepare_view(&ed);
+    bench_paint_source(&ed, &off, &pal);
+    double scroll[SAMPLES];
+    for (size_t i = 0; i < SAMPLES; i++) {
+        double t0 = open_now_ms();
+        xie_ed_wheel(&ed, -1.0f);
+        xie_ed_prepare_view(&ed);
+        bench_paint_source(&ed, &off, &pal);
+        scroll[i] = open_now_ms() - t0;
+    }
+
+    qsort(keys, SAMPLES, sizeof(keys[0]), bench_double_cmp);
+    qsort(scroll, SAMPLES, sizeof(scroll[0]), bench_double_cmp);
+
+    double key_p95 = bench_percentile(keys, SAMPLES, 0.95);
+    double scroll_p95 = bench_percentile(scroll, SAMPLES, 0.95);
+
+    FILE *f = fopen("bench.txt", "a");
+    if (f) {
+        fprintf(f, "\n%8s %11s %11s %11s %11s\n", "frame", "samples", "p50_ms", "p95_ms", "max_ms");
+        fprintf(f, "%8s %11d %11.2f %11.2f %11.2f\n", "keystroke", SAMPLES,
+                bench_percentile(keys, SAMPLES, 0.50), key_p95, keys[SAMPLES - 1]);
+        fprintf(f, "%8s %11d %11.2f %11.2f %11.2f\n", "scroll", SAMPLES,
+                bench_percentile(scroll, SAMPLES, 0.50), scroll_p95, scroll[SAMPLES - 1]);
+        fclose(f);
+    }
+    printf("      frame p95: keystroke %.2f ms, scroll %.2f ms\n", key_p95, scroll_p95);
+
+    xie_ed_free(&ed);
+    app_release_palette(&pal);
+    app_offscreen_free(&off);
+
+    /* 16 ms for a keystroke, 16.67 ms for a scroll frame (60 Hz). */
+    if (key_p95 > 16.0) return 1;
+    if (scroll_p95 > 16.67) return 1;
+    return 0;
+}
+
+/* SPEC §3 "resident memory with a 10 MB document <= 150 MB". Private bytes is
+ * the number a leak moves; the working set is what Task Manager calls resident,
+ * and the budget is applied to it. */
+static int xie_bench_memory(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+{
+    size_t len = 0;
+    char *text = bench_document(10u * 1024u * 1024u, 300000, &len);
+    if (!text) return 1;
+
+    xie_editor ed;
+    xie_ed_init(&ed, dw, fmt);
+    xie_ed_set_text(&ed, text, len);
+    free(text);
+    xie_ed_viewport(&ed, 900.0f, 600.0f);
+    ed.caret = ed.anchor = 0;
+    (void)xie_ed_prepare_view(&ed);
+
+    PROCESS_MEMORY_COUNTERS_EX counters;
+    ZeroMemory(&counters, sizeof(counters));
+    int ok = GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&counters,
+                                  sizeof(counters)) != 0;
+    double private_mb = (double)counters.PrivateUsage / (1024.0 * 1024.0);
+    double working_mb = (double)counters.WorkingSetSize / (1024.0 * 1024.0);
+    size_t lines = xie_ed_line_count(&ed);
+
+    FILE *f = fopen("bench.txt", "a");
+    if (f) {
+        fprintf(f, "\n%8s %9s %11s %11s\n", "memory", "lines", "private_mb", "working_mb");
+        fprintf(f, "%8s %9zu %11.1f %11.1f\n", "10 MB", lines, private_mb, working_mb);
+        fclose(f);
+    }
+    printf("      10 MB memory: private %.1f MB, working %.1f MB\n", private_mb, working_mb);
+
+    xie_ed_free(&ed);
+    if (!ok) return 1;
+    return working_mb <= 150.0 ? 0 : 1;
+}
+
+/* Milliseconds since this process was created (loader included). */
+static double bench_process_age_ms(void)
+{
+    FILETIME created, exited, kernel, user;
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return -1.0;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    ULARGE_INTEGER c, n;
+    c.LowPart = created.dwLowDateTime;
+    c.HighPart = created.dwHighDateTime;
+    n.LowPart = now.dwLowDateTime;
+    n.HighPart = now.dwHighDateTime;
+    return (double)(n.QuadPart - c.QuadPart) / 10000.0; /* 100 ns units */
+}
+
+/* SPEC §3 "cold start to input <= 300 ms". Create the real window (hidden, like
+ * the smoke harness) and take the process age when CreateWindowEx returns: that
+ * is the end of WM_CREATE, with the device stack, the editor and its first
+ * viewport in place and the message loop next. The vault scan is asynchronous
+ * and is not part of "can type". */
+static double xie_bench_cold_start(void)
+{
+    HINSTANCE inst = GetModuleHandleW(NULL);
+    if (!app_register_class(inst) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return -1.0;
+
+    HWND hwnd = CreateWindowExW(0, XIE_CLASS_NAME, L"xie", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
+                                CW_USEDEFAULT, 1100, 760, NULL, NULL, inst, NULL);
+    if (!hwnd) return -1.0;
+
+    double ms = bench_process_age_ms();
+    DestroyWindow(hwnd);
+    g.hwnd = NULL;
+    return ms;
+}
+
+/* ------------------------------------------------ IME soak (SPEC §3) */
+
+static int soak_private_bytes(unsigned long long *out)
+{
+    PROCESS_MEMORY_COUNTERS_EX counters;
+    ZeroMemory(&counters, sizeof(counters));
+    if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&counters,
+                              sizeof(counters))) {
+        return -1;
+    }
+    *out = (unsigned long long)counters.PrivateUsage;
+    return 0;
+}
+
+static unsigned long long soak_handle_count(void)
+{
+    DWORD n = 0;
+    return GetProcessHandleCount(GetCurrentProcess(), &n) ? (unsigned long long)n : 0;
+}
+
+/* SPEC §3's Chinese-IME row has parts a headless harness can honestly own:
+ * composition never reaches the buffer until commit, the composition geometry
+ * is finite for every character position, and ten minutes of continuous
+ * composing / committing / cancelling neither crashes nor leaks. The real
+ * Microsoft Pinyin candidate window still needs a human (test/manual.md). */
+int xie_ime_soak(double seconds)
+{
+    g.headless = 1;
+    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) return 2;
+
+    g.dpi = 96;
+    g.scale = 1.0f;
+    if (FAILED(app_create_devices())) {
+        CoUninitialize();
+        return 2;
+    }
+
+    /* A few hundred lines in the block kinds, so the composition is laid out
+     * on headings, lists and quotes as well as paragraphs. The Chinese text
+     * arrives through the commit path, like a real IME result. */
+    static const char seed_unit[] = "# heading\n"
+                                    "\n"
+                                    "paragraph with words and numbers 0123456789\n"
+                                    "\n"
+                                    "- item one\n"
+                                    "- item two\n"
+                                    "\n"
+                                    "> quoted line\n"
+                                    "\n";
+    const size_t unit_len = sizeof(seed_unit) - 1;
+    const size_t target = 8192;
+    char *seed = (char *)malloc(target + unit_len + 1);
+    if (!seed) {
+        app_release_all();
+        CoUninitialize();
+        return 2;
+    }
+    size_t seed_len = 0;
+    while (seed_len + unit_len <= target) {
+        memcpy(seed + seed_len, seed_unit, unit_len);
+        seed_len += unit_len;
+    }
+
+    xie_editor ed;
+    xie_ed_init(&ed, g.dw_factory, g.fmt_body);
+    xie_ed_set_text(&ed, seed, seed_len);
+    xie_ed_viewport(&ed, 700.0f, 400.0f);
+
+    static const WCHAR *const words[] = {L"\u4E2D\u6587", L"\u8F93\u5165", L"\u6D4B\u8BD5",
+                                         L"\u597D"};
+    const unsigned long long leak_budget = 8ull * 1024ull * 1024ull;
+
+    double start = open_now_ms();
+    double last_reset = start;
+    double next_sample = start;
+    unsigned long long baseline = 0, peak = 0;
+    unsigned long long handles_before = soak_handle_count();
+    unsigned long long handles_warm = handles_before;
+    unsigned long long cycles = 0, commits = 0, cancels = 0, resets = 0;
+    unsigned int rng = 0x2545F491u ^ (unsigned int)GetCurrentProcessId();
+    int rc = 0;
+
+    for (;;) {
+        double now = open_now_ms();
+        if (now - start >= seconds * 1000.0) break;
+
+        /* Keep the document bounded: committing for ten minutes would
+         * otherwise make the buffer (and the history) grow with time and hide
+         * a leak. Reset between cycles, never while composing. */
+        if (now - last_reset >= 2000.0) {
+            xie_ed_set_text(&ed, seed, seed_len);
+            xie_ed_viewport(&ed, 700.0f, 400.0f);
+            last_reset = now;
+            resets++;
+        }
+
+        unsigned int x = rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        rng = x;
+
+        size_t nlines = xie_ed_line_count(&ed);
+        if (nlines == 0) {
+            printf("ime soak FAIL: the editor lost its lines\n");
+            rc = 1;
+            break;
+        }
+        size_t start_offset = 0, line_len = 0;
+        xie_ed_line_span(&ed, (size_t)(x >> 8) % nlines, &start_offset, &line_len);
+        ed.caret = ed.anchor = start_offset; /* a line start is a code point boundary */
+        ed.pref_x = -1.0f;
+        if (x & 1) xie_ed_wheel(&ed, (x & 2) ? 1.0f : -1.0f);
+        xie_ed_prepare_view(&ed);
+
+        size_t before_len = ed.buf.len;
+        unsigned int before_fp = xie_doc_fingerprint(ed.buf.data ? ed.buf.data : "", ed.buf.len);
+
+        xie_ed_ime_start(&ed);
+        if (!xie_ed_composing(&ed)) {
+            printf("ime soak FAIL: composition did not start\n");
+            rc = 1;
+            break;
+        }
+
+        UINT32 ncomp = 1 + (x >> 8) % 8;
+        WCHAR comp[8];
+        for (UINT32 k = 0; k < ncomp; k++) comp[k] = (WCHAR)(L'a' + ((x >> ((k * 3) % 16)) % 26));
+
+        int bad = 0;
+        const char *why = "";
+        float bad_x = 0.0f, bad_y = 0.0f, bad_h = 0.0f;
+        UINT32 bad_at = 0, bad_k = 0;
+        for (UINT32 k = 1; k <= ncomp && !bad; k++) {
+            xie_ed_ime_compose(&ed, comp, k);
+            if (!xie_ed_composing(&ed)) {
+                bad = 1;
+                why = "composition ended early";
+                bad_k = k;
+            }
+            if (!bad && ed.buf.len != before_len) {
+                bad = 1;
+                why = "composition changed the buffer length";
+                bad_k = k;
+            }
+            if (!bad &&
+                xie_doc_fingerprint(ed.buf.data ? ed.buf.data : "", ed.buf.len) != before_fp) {
+                bad = 1;
+                why = "composition changed the buffer";
+                bad_k = k;
+            }
+            for (UINT32 at = 0; at <= k && !bad; at++) {
+                float px = 0.0f, py = 0.0f, ph = 0.0f;
+                xie_ed_composition_point(&ed, at, &px, &py, &ph);
+                if (!(px >= -2.0f && px <= 5000.0f) || !(py >= -64.0f && py <= 100000.0f) ||
+                    !(ph > 0.0f && ph <= 200.0f)) {
+                    bad = 1;
+                    why = "composition geometry is out of range";
+                    bad_at = at;
+                    bad_k = k;
+                    bad_x = px;
+                    bad_y = py;
+                    bad_h = ph;
+                }
+            }
+        }
+        if (bad) {
+            printf("ime soak FAIL: %s at cycle %llu (k=%u at=%u x=%.2f y=%.2f h=%.2f)\n", why,
+                   cycles, bad_k, bad_at, bad_x, bad_y, bad_h);
+            rc = 1;
+            break;
+        }
+
+        if (x & 1) {
+            const WCHAR *word = words[(x >> 4) % (sizeof(words) / sizeof(words[0]))];
+            UINT32 wlen = (UINT32)wcslen(word);
+            xie_ed_ime_result(&ed, word, wlen);
+            if (xie_ed_composing(&ed) || ed.buf.len <= before_len) {
+                printf("ime soak FAIL: result did not commit\n");
+                rc = 1;
+                break;
+            }
+            commits++;
+        } else {
+            xie_ed_ime_compose(&ed, NULL, 0);
+            if (xie_ed_composing(&ed) || ed.buf.len != before_len) {
+                printf("ime soak FAIL: cancel changed the buffer\n");
+                rc = 1;
+                break;
+            }
+            cancels++;
+        }
+
+        if ((x & 7) == 0) xie_ed_prepare_view(&ed);
+        if ((x & 15) == 0) xie_ed_undo(&ed);
+        if ((x & 31) == 0) xie_ed_redo(&ed);
+        cycles++;
+
+        if (open_now_ms() >= next_sample) {
+            unsigned long long bytes = 0;
+            if (soak_private_bytes(&bytes) != 0) {
+                printf("ime soak FAIL: could not read process memory\n");
+                rc = 1;
+                break;
+            }
+            if (now - start >= 3000.0) {
+                if (baseline == 0) {
+                    baseline = bytes;
+                    handles_warm = soak_handle_count();
+                }
+                if (bytes > peak) peak = bytes;
+            }
+            next_sample = open_now_ms() + 250.0;
+        }
+    }
+
+    if (xie_ed_composing(&ed)) xie_ed_ime_compose(&ed, NULL, 0);
+
+    double elapsed = (open_now_ms() - start) / 1000.0;
+    unsigned long long handles_after = soak_handle_count();
+
+    if (rc == 0) {
+        if (baseline == 0 || peak == 0) {
+            printf("ime soak FAIL: the run was too short to sample memory after warm-up\n");
+            rc = 1;
+        } else if (peak - baseline > leak_budget) {
+            rc = 1;
+        } else if (handles_after > handles_warm + 4) {
+            rc = 1;
+        }
+    }
+
+    if (rc == 0) {
+        printf("ime soak: %.1f s, %llu cycles (%llu commits, %llu cancels, %llu resets)\n", elapsed,
+               cycles, commits, cancels, resets);
+        printf("ime soak: private baseline %.1f MB, peak %.1f MB; handles %llu -> %llu\n",
+               (double)baseline / (1024.0 * 1024.0), (double)peak / (1024.0 * 1024.0),
+               handles_before, handles_after);
+        printf("ime soak OK\n");
+    } else {
+        printf(
+            "ime soak FAIL: %.1f s, %llu cycles, private %.1f -> %.1f MB, handles %llu -> %llu\n",
+            elapsed, cycles, (double)baseline / (1024.0 * 1024.0), (double)peak / (1024.0 * 1024.0),
+            handles_before, handles_after);
+    }
+
+    xie_ed_free(&ed);
+    free(seed);
+    app_release_all();
+    CoUninitialize();
+    return rc;
+}
+
 /* "Open a 1 MB document, first frame <= 100 ms" (SPEC 3). The frame itself is
  * the window's business, so this measures everything before the first paint:
  * read the bytes, decode (BOM + EOL), install the text, and lay out the lines
  * the first frame draws (one screenful), which is what the renderer asks for
  * before it can put anything on screen. Appends to bench.txt, which the
  * keystroke bench has just truncated. */
-static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+static int xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt)
 {
     FILE *f = fopen("bench.txt", "a");
-    if (!f) return;
+    if (!f) return 1;
 
     WCHAR path[MAX_PATH];
     if (app_scratch_path(path, MAX_PATH, L"xie-bench-open.md") != 0) {
         fclose(f);
-        return;
+        return 1;
     }
 
-    /* 1 MB, one line per 64 bytes, CRLF: a realistic markdown file. */
-    static const char unit[] =
-        "# heading\r\n\r\nparagraph text mixed with \xE4\xB8\xAD\xE6\x96\x87\r\n"
-        "- item one\r\n- item two\r\n\r\n> quote\r\n";
-    const size_t unit_len = sizeof(unit) - 1;
-    const size_t target = 1024 * 1024;
-    char *big = (char *)malloc(target + unit_len);
+    /* 1 MB, 30k lines, CRLF: the SPEC §3 document, not 89k one-line
+     * paragraphs (which is a different block table and layout cache). */
+    size_t n = 0;
+    char *big = bench_document(1024u * 1024u, 30000, &n);
     if (!big) {
         fclose(f);
-        return;
-    }
-    size_t n = 0;
-    while (n < target) {
-        size_t copy = unit_len;
-        if (n + copy > target) copy = target - n;
-        memcpy(big + n, unit, copy);
-        n += copy;
+        return 1;
     }
     if (smoke_put(path, big, n) != 0) {
         free(big);
         fclose(f);
-        return;
+        return 1;
     }
     free(big);
 
@@ -4525,6 +5378,10 @@ static void xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt)
                 t_read, t_decode, t_install, t_frame, pv_frame, pv_update, nlines);
     }
     fclose(f);
+
+    /* SPEC §3: 1 MB / 30k lines to first frame is budgeted at 100 ms. The
+     * budget lives in the target so the gate reads an exit code. */
+    return (best < 1e8 && best <= 100.0) ? 0 : 1;
 }
 
 int xie_window_run(HINSTANCE inst, int show)
@@ -4544,6 +5401,12 @@ int xie_window_run(HINSTANCE inst, int show)
     if (!hwnd) return 1;
 
     ShowWindow(hwnd, show);
+    /* The saved rect was applied while the window was hidden; the maximized
+     * state is a show decision and belongs after ShowWindow. A launch that
+     * asked for minimized stays minimized. */
+    if (g.settings.win_maximized && show != SW_SHOWMINIMIZED) {
+        ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+    }
     UpdateWindow(hwnd);
 
     MSG msg;

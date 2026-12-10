@@ -1678,10 +1678,12 @@ static double ed_now_us(void)
     return (double)t.QuadPart * 1000000.0 / (double)f.QuadPart;
 }
 
-void xie_ed_bench(IDWriteFactory *dw, IDWriteTextFormat *fmt)
+int xie_ed_bench(IDWriteFactory *dw, IDWriteTextFormat *fmt)
 {
     FILE *f = fopen("bench.txt", "w");
-    if (!f) return;
+    if (!f) return 1;
+
+    int rc = 0;
 
     static const char line[] = "\xe8\xbf\x99\xe6\x98\xaf\xe4\xb8\x80\xe8\xa1\x8c\xe7\x94\xa8"
                                "\xe4\xba\x8e\xe5\x8e\x8b\xe6\xb5\x8b\xe7\x9a\x84\xe4\xb8\xad"
@@ -1760,9 +1762,15 @@ void xie_ed_bench(IDWriteFactory *dw, IDWriteTextFormat *fmt)
 
         fprintf(f, "%8zu %10.1f %11.2f %11.1f %11.2f\n", n, key_us, reindex_us, line_us, caret_us);
 
+        /* SPEC §3: a keystroke at 100k chars is budgeted at 2000 us. The
+         * budget lives here so `bench-check` fails by exit code and check.ps1
+         * stays orchestration (AGENTS). */
+        if (target == 100000 && key_us > 2000.0) rc = 1;
+
         xie_ed_free(&e);
         free(text);
     }
 
     fclose(f);
+    return rc;
 }

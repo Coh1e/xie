@@ -27,6 +27,25 @@ WYSIWYG 块编辑、数学公式、Mermaid、图片渲染、语法高亮着色�
 | 常驻内存（10 MB 文档） | ≤ 150 MB |
 | 冷启动到可输入 | ≤ 300 ms |
 
+### 3.1 实测（M5，#9）
+
+机器：AMD Ryzen 7 8845HS，Windows 11 build 26300，1920×1080 @ 100%，Release 构建。
+日期 2026-12-10。方法见 ADR-0016；每次完整 `tools/check.ps1` 都会重新测前五项并判预算。
+
+| 指标 | 实测 | 证据 |
+|---|---|---|
+| 打开 1 MB / 3 万行 | **3.9 ms** 到首帧（读 0.6 / 解码 0.4 / 装入 1.5 / 首帧 1.8 ms；30001 行、1.00 MB） | `--bench` 的 `1 MB` 行，`bench-check` 预算 |
+| 按键 → 屏幕 P95 | **3.4 ms**（P50 2.5、max 6.0；30k 行文档，编辑 + 重排 + 一帧绘制） | `--bench` 的 `keystroke` 帧行 |
+| 滚动 | **P95 0.3 ms**（P50 0.2、max 0.6），一帧预算 16.67 ms；无撕裂为人工观察 | `--bench` 的 `scroll` 帧行 + `test/manual.md` |
+| 中文 IME | 组合 / 提交 / 取消连续 **600 s 无崩溃、无泄漏**：2,603,525 个循环（1,302,822 次提交、1,300,703 次取消），私有内存 17.3 → 峰值 21.3 MB，句柄 138 → 144（预热后不增长）；组合串内联、每个字符的候选锚点几何由 `--smoke` 断言。真实微软拼音的 10 分钟人工项仍见 `test/manual.md` | `--ime-soak 600`、`--smoke` |
+| 常驻内存（10 MB 文档） | **working set 75.5 MB / private 75.9 MB**（10.0 MB、300001 行） | `--bench` 的 `10 MB` 行，`bench-check` 预算 |
+| 冷启动到可输入 | **14.7 ms**（进程创建 → 真实窗口 `WM_CREATE` 返回，即设备栈 + 编辑器 + 首屏布局就绪） | `--bench` 的 `start` 行，`bench-check` 预算 |
+
+同一轮无头 fuzz（`test_core --fuzz 600`）：600 s 内 **45,683,073 次编辑**、713,799 次块表/显示
+检查、456,830 个撤销周期、713,799 次索引重建，块表平铺 / 撤销回原点 / 索引等于重建三条不变量
+持续成立；私有内存 6.9 → 峰值 7.6 MB（预算 8 MB），句柄 55 → 55。完整门禁跑 30 s 的同一条
+路径（`fuzz-check`），`tools/check.ps1` 每次都会重新验证。
+
 ## 4. 里程碑
 
 ### M1 骨架与输入（先当 prototype 跑）
@@ -53,8 +72,9 @@ WYSIWYG 块编辑、数学公式、Mermaid、图片渲染、语法高亮着色�
 
 当前文件布局以 `README.md` 的「目录」一节为准（单一事实源，避免两处清单漂移）。
 M4 已新增 `src/core/vault.c`（笔记根模型）、`src/ui/tree.c`（树侧栏）与 `src/ui/settings.c`
-（设置持久化）；#8 新增 `src/core/index.c`（链接索引，纯 C）与 `src/ui/panels.c`（backlink
-面板 + `Ctrl+P` 快速跳转，索引 worker 与 watcher，ADR-0014）。
+（设置持久化；M5 把最近文件与窗口几何也加在这里）；#8 新增 `src/core/index.c`（链接索引，
+纯 C）与 `src/ui/panels.c`（backlink 面板 + `Ctrl+P` 快速跳转，索引 worker 与 watcher，
+ADR-0014）。M5 的验收测量与 fuzz 见 `test/test_core.c --fuzz`、`--bench` 与 ADR-0016。
 字体接口（`src/font/` + `src/platform/dwrite/`）尚未抽出。
 
 ## 6. 构建
@@ -67,9 +87,17 @@ cmake --build build
 
 ## 7. 测试策略
 
-- `test_core`：无窗口、无 D2D，用 `fake_font` 跑解析/块表/显示模型/撤销/索引。
+- `test_core`：无窗口、无 D2D，用 `fake_font` 跑解析/块表/显示模型/撤销/索引。`ctest` 的
+  `core` 入口。
 - 不变量（每轮 fuzz 断言）：块表覆盖全文本且无重叠；显示块与源块 1:1；任意随机编辑后重新解析
   不崩；撤销回原点逐字节等于初值；出链索引与重新全量扫描结果一致。
+- 无头 fuzz：`test_core --fuzz [秒]`（默认 600 s），提交门禁跑 30 s（`fuzz-check`），验收跑
+  600 s（`fuzz-10m`）。除上述不变量外还断言私有内存与句柄数在预热后不增长（ADR-0016）。
+- 无头自检与数字：`cmake --build build --target smoke-check` / `bench-check` 是常规构建步骤
+  （`check.ps1` 每次都跑）；`bench-check` 自己判帧、内存、冷启动与 1 万文件预算，
+  `check.ps1` 再判 `bench.txt` 里的按键与打开预算。
+- 中文 IME 的组合路径有 10 分钟无头 soak（`--ime-soak 600` / `ime-soak` target）；真实微软
+  拼音的候选框位置仍需人眼，清单在 `test/manual.md`。
 - UI 手工验收清单写在 `test/manual.md`（M1 起建立，按里程碑累加）。
 
 ## 8. 已知风险

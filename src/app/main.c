@@ -44,6 +44,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         return xie_bench();
     }
 
+    if (cmdline && wcsstr(cmdline, L"--ime-soak") != NULL) {
+        double seconds = 600.0;
+        PWSTR p = wcsstr(cmdline, L"--ime-soak") + 10;
+        double value = 0.0;
+        if (swscanf(p, L" %lf", &value) == 1 && value > 0.0) seconds = value;
+        return xie_ime_soak(seconds);
+    }
+
     if (cmdline && wcsstr(cmdline, L"--shot") != NULL) {
         PWSTR p = wcsstr(cmdline, L"--shot") + 6;
         while (*p == L' ' || *p == L'\t') p++;

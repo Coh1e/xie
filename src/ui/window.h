@@ -13,6 +13,13 @@ int xie_smoke(void);
 /* Headless keystroke benchmark over growing document sizes; writes bench.txt. */
 int xie_bench(void);
 
+/* Headless IME/composition soak: drives the editor's composition pipeline for
+ * `seconds` and checks that the buffer is untouched until commit, that the
+ * composition geometry stays finite, and that private memory and handles stay
+ * flat (SPEC §3's Chinese-IME row; the real Microsoft Pinyin candidate window
+ * remains a manual check). Returns 0 on success. */
+int xie_ime_soak(double seconds);
+
 /* Headless render of one frame to a PNG, so an agent can inspect what the UI
  * actually draws without a desktop. `ops` may be NULL for the default state. */
 typedef struct {

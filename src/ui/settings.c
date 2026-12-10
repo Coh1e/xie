@@ -10,6 +10,13 @@
 
 #define XIE_SETTINGS_COLLAPSED_MAX 10000
 
+/* A saved rect bigger than this is a corrupt file, not a window: clamping it
+ * would produce a window larger than any monitor. */
+#define XIE_SETTINGS_WINDOW_MAX 20000
+
+/* Longest signed value the [window] keys may hold (INT_MIN/INT_MAX plus \0). */
+#define XIE_SETTINGS_NUMBER_MAX 32
+
 static wchar_t *settings_copy(const wchar_t *s)
 {
     size_t n = wcslen(s);
@@ -31,6 +38,8 @@ void xie_settings_free(xie_settings *settings)
     free(settings->root);
     for (size_t i = 0; i < settings->ncollapsed; i++) free(settings->collapsed[i]);
     free(settings->collapsed);
+    for (size_t i = 0; i < settings->nrecent; i++) free(settings->recent[i]);
+    free(settings->recent);
     memset(settings, 0, sizeof(*settings));
 }
 
@@ -73,6 +82,89 @@ void xie_settings_clear_collapsed(xie_settings *settings)
     settings->collapsed_cap = 0;
 }
 
+void xie_settings_clear_recent(xie_settings *settings)
+{
+    if (!settings) return;
+    for (size_t i = 0; i < settings->nrecent; i++) free(settings->recent[i]);
+    free(settings->recent);
+    settings->recent = NULL;
+    settings->nrecent = 0;
+    settings->recent_cap = 0;
+}
+
+int xie_settings_add_recent(xie_settings *settings, const wchar_t *path)
+{
+    if (!settings || !path || !*path) return -1;
+
+    for (size_t i = 0; i < settings->nrecent; i++) {
+        if (_wcsicmp(settings->recent[i], path) == 0) {
+            /* Already remembered: move it to the front, keeping the spelling it
+             * was first stored with so the menu does not flip case on reopen. */
+            wchar_t *entry = settings->recent[i];
+            memmove(settings->recent + 1, settings->recent, i * sizeof(*settings->recent));
+            settings->recent[0] = entry;
+            return 0;
+        }
+    }
+
+    if (settings->nrecent == XIE_SETTINGS_RECENT_MAX) {
+        free(settings->recent[settings->nrecent - 1]);
+        settings->nrecent--;
+    }
+    if (settings->recent_cap < XIE_SETTINGS_RECENT_MAX) {
+        wchar_t **items =
+            (wchar_t **)realloc(settings->recent, XIE_SETTINGS_RECENT_MAX * sizeof(*items));
+        if (!items) return -1;
+        settings->recent = items;
+        settings->recent_cap = XIE_SETTINGS_RECENT_MAX;
+    }
+
+    wchar_t *copy = settings_copy(path);
+    if (!copy) return -1;
+    memmove(settings->recent + 1, settings->recent, settings->nrecent * sizeof(*settings->recent));
+    settings->recent[0] = copy;
+    settings->nrecent++;
+    return 0;
+}
+
+int xie_settings_set_window(xie_settings *settings, int left, int top, int width, int height,
+                            int maximized)
+{
+    if (!settings) return -1;
+    settings->win_left = left;
+    settings->win_top = top;
+    settings->win_width = width;
+    settings->win_height = height;
+    settings->win_maximized = maximized ? 1 : 0;
+    return 0;
+}
+
+/* Read one signed integer from `section`/`key`. The profile-int API cannot be
+ * used: it is unsigned, and a save rect may have a negative left/top on a
+ * second monitor. Returns 1 when the value is present and entirely numeric. */
+static int read_number(const wchar_t *section, const wchar_t *key, const wchar_t *path, long *out)
+{
+    wchar_t buf[XIE_SETTINGS_NUMBER_MAX];
+    DWORD n = GetPrivateProfileStringW(section, key, L"", buf, XIE_SETTINGS_NUMBER_MAX, path);
+    if (n == 0 || n >= XIE_SETTINGS_NUMBER_MAX - 1) return 0;
+
+    wchar_t *end = NULL;
+    long v = wcstol(buf, &end, 10);
+    if (end == buf) return 0;
+    while (*end == L' ' || *end == L'\t') end++;
+    if (*end != 0) return 0;
+    *out = v;
+    return 1;
+}
+
+static int write_number(const wchar_t *section, const wchar_t *key, long value, const wchar_t *path)
+{
+    wchar_t buf[XIE_SETTINGS_NUMBER_MAX];
+    _snwprintf(buf, XIE_SETTINGS_NUMBER_MAX, L"%ld", value);
+    buf[XIE_SETTINGS_NUMBER_MAX - 1] = 0;
+    return WritePrivateProfileStringW(section, key, buf, path) ? 0 : -1;
+}
+
 int xie_settings_load(xie_settings *settings, const wchar_t *path)
 {
     if (!settings || !path) return -1;
@@ -101,6 +193,40 @@ int xie_settings_load(xie_settings *settings, const wchar_t *path)
         if (n > 0 && buf[0]) {
             if (xie_settings_add_collapsed(settings, buf) != 0) return -1;
         }
+    }
+
+    /* [window] — all four numbers or nothing: a half-written rect is not
+     * something to guess at, and a zero width keeps the default window size. */
+    long left = 0, top = 0, width = 0, height = 0;
+    if (read_number(L"window", L"left", path, &left) &&
+        read_number(L"window", L"top", path, &top) &&
+        read_number(L"window", L"width", path, &width) &&
+        read_number(L"window", L"height", path, &height) && width > 0 && height > 0 &&
+        width <= XIE_SETTINGS_WINDOW_MAX && height <= XIE_SETTINGS_WINDOW_MAX &&
+        left >= -XIE_SETTINGS_WINDOW_MAX && left <= XIE_SETTINGS_WINDOW_MAX &&
+        top >= -XIE_SETTINGS_WINDOW_MAX && top <= XIE_SETTINGS_WINDOW_MAX) {
+        settings->win_left = (int)left;
+        settings->win_top = (int)top;
+        settings->win_width = (int)width;
+        settings->win_height = (int)height;
+        settings->win_maximized = GetPrivateProfileIntW(L"window", L"maximized", 0, path) != 0;
+    }
+
+    /* [recent] — a broken entry is skipped, not a reason to lose the list (or
+     * the vault root); the count is what bounds the section. */
+    int recent = GetPrivateProfileIntW(L"recent", L"count", 0, path);
+    if (recent < 0) recent = 0;
+    if (recent > XIE_SETTINGS_RECENT_MAX) recent = XIE_SETTINGS_RECENT_MAX;
+    /* Oldest first: add_recent inserts at the front, so walking backwards is
+     * what makes file0 (the newest) end up at the front of the loaded list. */
+    for (int i = recent - 1; i >= 0; i--) {
+        wchar_t key[32];
+        _snwprintf(key, 32, L"file%d", i);
+        key[31] = 0;
+        buf[0] = 0;
+        n = GetPrivateProfileStringW(L"recent", key, L"", buf, XIE_PATH_MAX, path);
+        if (n == 0 || n >= XIE_PATH_MAX - 1) continue;
+        if (buf[0] && xie_settings_add_recent(settings, buf) != 0) return -1;
     }
     return 0;
 }
@@ -161,6 +287,40 @@ int xie_settings_save(const xie_settings *settings, const wchar_t *path)
         _snwprintf(key, 64, L"collapsed%zu", i);
         key[63] = 0;
         if (!WritePrivateProfileStringW(L"tree", key, settings->collapsed[i], path)) return -1;
+    }
+
+    /* [window] only once the window has actually been placed. Reading a zero
+     * width back as "no geometry" is what keeps a fresh profile on the
+     * default window size. */
+    if (settings->win_width > 0 && settings->win_height > 0) {
+        if (write_number(L"window", L"left", settings->win_left, path) != 0 ||
+            write_number(L"window", L"top", settings->win_top, path) != 0 ||
+            write_number(L"window", L"width", settings->win_width, path) != 0 ||
+            write_number(L"window", L"height", settings->win_height, path) != 0) {
+            return -1;
+        }
+        if (!WritePrivateProfileStringW(L"window", L"maximized",
+                                        settings->win_maximized ? L"1" : L"0", path)) {
+            return -1;
+        }
+    }
+
+    _snwprintf(count, 32, L"%zu", settings->nrecent);
+    count[31] = 0;
+    if (!WritePrivateProfileStringW(L"recent", L"count", count, path)) return -1;
+    for (size_t i = 0; i < settings->nrecent; i++) {
+        wchar_t key[32];
+        _snwprintf(key, 32, L"file%zu", i);
+        key[31] = 0;
+        if (!WritePrivateProfileStringW(L"recent", key, settings->recent[i], path)) return -1;
+    }
+    /* Drop keys left over from a longer list: `count` already hides them, but a
+     * human reading the INI should not see files that are no longer recent. */
+    for (size_t i = settings->nrecent; i < XIE_SETTINGS_RECENT_MAX; i++) {
+        wchar_t key[32];
+        _snwprintf(key, 32, L"file%zu", i);
+        key[31] = 0;
+        WritePrivateProfileStringW(L"recent", key, NULL, path);
     }
     return 0;
 }
