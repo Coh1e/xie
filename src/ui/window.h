@@ -20,6 +20,12 @@ int xie_bench(void);
  * remains a manual check). Returns 0 on success. */
 int xie_ime_soak(double seconds);
 
+/* Production-startup probe (SPEC §3 cold start): creates a real window with a
+ * scratch profile, so settings load, tree/panel creation, menu build and the
+ * first paint are all included, then closes it. Prints the milliseconds since
+ * process creation; returns 0 when ready for input in <= 300 ms. */
+int xie_startup_probe(void);
+
 /* Headless render of one frame to a PNG, so an agent can inspect what the UI
  * actually draws without a desktop. `ops` may be NULL for the default state. */
 typedef struct {

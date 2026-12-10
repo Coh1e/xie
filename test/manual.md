@@ -28,7 +28,7 @@
 | 1 万文件根目录扫描预算（≤ 3 s）与 watcher 端到端（≤ 1 s） | `--bench` 的 `vault` 行；超预算返回非零 |
 | 1 万文件链接索引全量扫描（≤ 3 s）与 1 万条入链的面板行模型 | `--bench` 的 `index` 行；超预算返回非零 |
 | 窗口几何与最近文件：settings.ini 往返（含负坐标、非 ASCII、去重、10 条上限）、还原 clamp、菜单 `WM_COMMAND` 打开最近文件、几何保存/还原 | `--smoke`：`xie_smoke_settings` / `xie_smoke_window_state` |
-| SPEC §3 的六条数字（打开、按键 P95、滚动 P95、内存、冷启动） | `--bench` 的 `1 MB` / `keystroke` / `scroll` / `10 MB` / `start` 行；`bench-check` 判预算 |
+| SPEC §3 的六条数字（打开、按键 P95、滚动 P95、内存、冷启动） | `--bench` 的 `1 MB` / `keystroke` / `scroll` / `10 MB` / `start` 行；`bench-check` 判预算；真实启动到首帧用 `--startup-probe`（≤ 300 ms 退出 0） |
 | 无头 fuzz：块表平铺、显示 1:1、撤销回原点、增量索引等于重建、私有内存与句柄包络 | `test_core --fuzz`；`fuzz-check`（30 s）与 `fuzz-10m`（600 s）target |
 | 中文 IME 的组合/提交/取消 10 分钟无崩溃、无泄漏、组合串不进缓冲、候选锚点逐字符前进且有限 | `--ime-soak 600`（`ime-soak` target）；候选框位置仍需真实输入法人工看 |
 

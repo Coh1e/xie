@@ -52,6 +52,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         return xie_ime_soak(seconds);
     }
 
+    if (cmdline && wcsstr(cmdline, L"--startup-probe") != NULL) {
+        return xie_startup_probe();
+    }
+
     if (cmdline && wcsstr(cmdline, L"--shot") != NULL) {
         PWSTR p = wcsstr(cmdline, L"--shot") + 6;
         while (*p == L' ' || *p == L'\t') p++;

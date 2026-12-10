@@ -61,8 +61,8 @@ add_test(NAME smoke COMMAND xie --smoke)
 #   cmake --build build --target fuzz-check      (30 s headless fuzz)
 #   cmake --build build --target fuzz-10m        (the acceptance run)
 # bench-check exits non-zero when any SPEC §3 budget fails (keystroke, open,
-# frames, memory, cold start, 10k-file scans); it also fails when a bench row
-# cannot be written. check.ps1 only orchestrates the targets.
+# frames, memory, cold start) or a bench row cannot be written; it also gates
+# the M4 10k-file scan budgets. check.ps1 only orchestrates the targets.
 add_custom_target(smoke-check
   COMMAND $<TARGET_FILE:xie> --smoke
   DEPENDS xie

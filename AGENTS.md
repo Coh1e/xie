@@ -62,7 +62,8 @@ cmd /c "build\xie.exe --smoke"   # 无窗口自检；GUI 子系统用 cmd 取真
   `--dry-run` 看清差异，再全量 `format`。
 - `--smoke` 无可见窗口自检（窗口键位用隐藏窗口）；`--bench` 把分段耗时写到 `bench.txt`
 - `test_core --fuzz [秒]` 是无头 core fuzz（默认 600 s）：每轮断言块表平铺、撤销回原点、
-  增量索引等于重建，并检查私有内存/句柄包络。`--ime-soak [秒]` 用同样的方式压组合输入路径。
+  增量索引等于重建，并检查私有内存/句柄包络。`--ime-soak [秒]` 用同样的方式压组合输入路径；
+  `--startup-probe` 在真实窗口里量"进程启动 → 首帧"（含设置/树/面板/菜单），≤ 300 ms 退出 0。
   验收数字与测法见 `SPEC.md` §3.1 与 ADR-0016。
 - `--shot out.png <选项>` —— 把一帧渲染成 PNG。**看界面用这个，不要让人去截图**；
   完整选项（`--file` / `--text` / `--select` / `--scroll` / `--preview` …）见 `README.md`。

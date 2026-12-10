@@ -725,11 +725,12 @@ static void app_choose_vault(void)
 static void app_start_vault(void)
 {
     xie_settings_init(&g.settings);
-    if (xie_settings_default_path(g.settings_path, XIE_PATH_MAX) != 0) {
+    /* A caller may already have set the path (the startup probe uses a scratch
+     * profile); otherwise it is %APPDATA%\xie\settings.ini. */
+    if (!g.settings_path[0] && xie_settings_default_path(g.settings_path, XIE_PATH_MAX) != 0) {
         g.settings_path[0] = 0;
-    } else {
-        xie_settings_load(&g.settings, g.settings_path);
     }
+    if (g.settings_path[0]) xie_settings_load(&g.settings, g.settings_path);
 
     g.tree = xie_tree_create(g.hwnd);
     g.panels = xie_panels_create(g.hwnd);
@@ -4602,7 +4603,7 @@ int xie_bench(void)
         fprintf(f, "\n%8s %11s\n", "cold", "start_ms");
         fprintf(f, "%8s %11.2f\n", "start", cold_ms);
         wrote = !ferror(f);
-        fclose(f);
+        if (fclose(f) != 0) wrote = 0;
     }
 
     app_release_all();
@@ -4801,7 +4802,7 @@ static int xie_bench_vault(void)
             fprintf(f, "\nvault bench: could not create/scan 10k files\n");
         }
         wrote = !ferror(f);
-        fclose(f);
+        if (fclose(f) != 0) wrote = 0;
     }
 
     smoke_rmtree(root);
@@ -4949,7 +4950,7 @@ static int xie_bench_frames(IDWriteFactory *dw, IDWriteTextFormat *fmt)
         fprintf(f, "%8s %11d %11.2f %11.2f %11.2f\n", "scroll", SAMPLES,
                 bench_percentile(scroll, SAMPLES, 0.50), scroll_p95, scroll[SAMPLES - 1]);
         wrote = !ferror(f);
-        fclose(f);
+        if (fclose(f) != 0) wrote = 0;
     }
     printf("      frame p95: keystroke %.2f ms, scroll %.2f ms\n", key_p95, scroll_p95);
 
@@ -4965,9 +4966,9 @@ static int xie_bench_frames(IDWriteFactory *dw, IDWriteTextFormat *fmt)
     return 0;
 }
 
-/* Private bytes / working set of this process. The bench's memory row and the
- * IME soak both sample it; test_core has its own copy because it is a separate
- * binary. */
+/* Private bytes / working set of this process, for the bench's memory row.
+ * The editor-level IME soak (editor.c) has its own copy because it lives next
+ * to the editor harness; test_core has one because it is a separate binary. */
 static int app_process_memory(unsigned long long *private_bytes, unsigned long long *working_bytes)
 {
     PROCESS_MEMORY_COUNTERS_EX counters;
@@ -5010,7 +5011,7 @@ static int xie_bench_memory(IDWriteFactory *dw, IDWriteTextFormat *fmt)
         fprintf(f, "\n%8s %9s %11s %11s\n", "memory", "lines", "private_mb", "working_mb");
         fprintf(f, "%8s %9zu %11.1f %11.1f\n", "10 MB", lines, private_mb, working_mb);
         wrote = !ferror(f);
-        fclose(f);
+        if (fclose(f) != 0) wrote = 0;
     }
     printf("      10 MB memory: private %.1f MB, working %.1f MB\n", private_mb, working_mb);
 
@@ -5263,13 +5264,91 @@ static int xie_bench_open(IDWriteFactory *dw, IDWriteTextFormat *fmt)
                 best, t_read, t_decode, t_install, t_recent, t_frame, pv_frame, pv_update, nlines);
     }
     int wrote = !ferror(f);
-    fclose(f);
+    if (fclose(f) != 0) wrote = 0;
 
     /* SPEC §3: 1 MB / 30k lines to first frame is budgeted at 100 ms. The
      * budget lives in the target so the gate reads an exit code. A row that
      * could not be written is a failure too, and so is a run without the
      * offscreen target: layout without a painted frame is not "to screen". */
     return (have_off && best < 1e8 && best <= 100.0 && wrote) ? 0 : 1;
+}
+
+/* SPEC §3 "cold start to input". --bench's `start` row times the device stack
+ * and first layout inside a hidden window; this probe measures the real path:
+ * settings load, tree/panel creation, menu build and the first paint. It uses a
+ * scratch profile and a briefly visible window, so no user state is touched. */
+int xie_startup_probe(void)
+{
+    g.headless = 0; /* the production WM_CREATE path */
+    g.dpi = 96;
+    g.scale = 1.0f;
+    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) return 2;
+    HINSTANCE inst = GetModuleHandleW(NULL);
+    if (!app_register_class(inst) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        CoUninitialize();
+        return 2;
+    }
+
+    WCHAR root[MAX_PATH], vault[MAX_PATH], ini[MAX_PATH], file[MAX_PATH], sub[MAX_PATH];
+    vault[0] = 0;
+    ini[0] = 0;
+    /* The scratch profile is probe scaffolding, not startup work: time it
+     * separately and subtract it so the number means "process start -> ready". */
+    double t_before_scratch = bench_process_age_ms();
+    if (app_scratch_path(root, MAX_PATH, L"xie-startup-probe") != 0) {
+        CoUninitialize();
+        return 2;
+    }
+    smoke_rmtree(root);
+    int ok = smoke_mkdir(root) == 0;
+    if (ok) ok = smoke_join(root, L"vault", sub, MAX_PATH) == 0 && smoke_mkdir(sub) == 0;
+    if (ok) {
+        wcsncpy(vault, sub, MAX_PATH - 1);
+        vault[MAX_PATH - 1] = 0;
+    }
+    if (ok)
+        ok = smoke_join(vault, L"a.md", file, MAX_PATH) == 0 && smoke_put(file, "# a\n", 4) == 0;
+    if (ok) ok = smoke_join(root, L"settings.ini", ini, MAX_PATH) == 0;
+    if (ok) {
+        xie_settings settings;
+        xie_settings_init(&settings);
+        xie_settings_set_root(&settings, vault);
+        ok = xie_settings_save(&settings, ini) == 0;
+        xie_settings_free(&settings);
+    }
+    if (!ok) {
+        smoke_rmtree(root);
+        CoUninitialize();
+        return 2;
+    }
+
+    /* app_start_vault uses an already-set path instead of %APPDATA%: the probe
+     * must not read or write the user's profile. */
+    wcsncpy(g.settings_path, ini, XIE_PATH_MAX - 1);
+    g.settings_path[XIE_PATH_MAX - 1] = 0;
+    double scratch_ms = bench_process_age_ms() - t_before_scratch;
+
+    HWND hwnd = CreateWindowExW(0, XIE_CLASS_NAME, L"xie", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
+                                CW_USEDEFAULT, 1100, 760, NULL, NULL, inst, NULL);
+    if (!hwnd) {
+        smoke_rmtree(root);
+        CoUninitialize();
+        return 2;
+    }
+    ShowWindow(hwnd, SW_SHOWNORMAL);
+    UpdateWindow(hwnd); /* WM_PAINT runs here, so the first frame is included */
+
+    double ms = bench_process_age_ms() - scratch_ms;
+    printf("startup: %.1f ms (process creation -> first paint; settings loaded, tree/panels/menu "
+           "built; scratch setup %.1f ms excluded)\n",
+           ms, scratch_ms);
+
+    DestroyWindow(hwnd); /* WM_DESTROY saves the scratch profile and stops workers */
+    g.hwnd = NULL;
+    smoke_rmtree(root);
+    CoUninitialize();
+    return (ms > 0.0 && ms <= 300.0) ? 0 : 1;
 }
 
 int xie_window_run(HINSTANCE inst, int show)

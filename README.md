@@ -55,6 +55,7 @@ cmake --build build --target ime-soak      # 10 分钟无头 IME/组合 soak
 build\xie.exe            # 窗口
 build\xie.exe --smoke    # 无窗口自检：建 D2D/DWrite 设备并排版一段文本，返回 0 即通过
 build\xie.exe --ime-soak 600   # 无头 IME/组合 soak（10 分钟，验收用）
+build\xie.exe --startup-probe  # 真实启动到首帧（含设置/树/面板/菜单），≤ 300 ms 退出 0
 ```
 
 首次启动会要求选一个笔记根目录，存进 `%APPDATA%\xie\settings.ini`；树侧栏只显示 `.md`
