@@ -49,6 +49,9 @@ cmake --build build --target ime-soak      # 10 分钟无头 IME/组合 soak
 （`--file` 渲染任意文档，`--vault` 把树侧栏渲染成指定笔记根，`--preview` 渲染预览而不是源码，
 `--quick` 打开 Ctrl+P 快速跳转并键入查询）。验收截图提交在 [`docs/shots/`](docs/shots/)。
 
+原生菜单、对话框与 IME 候选框不在 `--shot` 里。要截它们，用 `visual-probe` skill 截真实窗口：
+它只截目标窗口矩形，菜单可以用 `--menu f` 在无焦点下打开。
+
 ## 运行
 
 ```powershell
@@ -91,7 +94,8 @@ src/ui/panels.c         backlink 面板与 Ctrl+P：索引 worker、watcher、�
 src/ui/settings.c       %APPDATA%\xie\settings.ini：笔记根、折叠、最近文件、窗口几何
 src/ui/utf8.h           编辑器与预览共用的 UTF-8 ↔ UTF-16 助手
 src/ui/sysfile.c        文件对话框、文件夹选择、读盘、原子写（Win32）
-src/ui/window.c         Win32 窗口、消息循环、IME 管道、D2D 资源、打开/保存命令、菜单
+src/ui/window.c         Win32 窗口、消息循环、IME 管道、D2D 资源、打开/保存命令、菜单（前半）；
+                        无头 harness `--smoke` / `--bench` / `--shot` / `--startup-probe`（文件后半）
 src/app/main.c          入口、DPI 感知、--smoke / --shot / --bench / --ime-soak 分派
 src/ui/com_guids.c      mingw 缺失的 IID 定义（见 ADR-0001）
 _probe/d2dtest.c        真机可行性探针（保留作证据）

@@ -30,7 +30,8 @@ cmd /c "build\xie.exe --smoke"   # 无窗口自检；GUI 子系统用 cmd 取真
 默认构建会顺带跑 `utf8-check`：源码被外部工具改坏编码时，下一次 `cmake --build build` 就红，
 不用等门禁。
 
-窗口类行为只能人工验证，清单在 `test/manual.md`。
+窗口类行为以 `test/manual.md` 为准；`--shot` 只覆盖自绘内容，原生菜单 / 对话框 / IME 候选框
+用 `visual-probe` skill 截真实窗口。
 
 ## 验证入口
 
@@ -41,6 +42,7 @@ cmd /c "build\xie.exe --smoke"   # 无窗口自检；GUI 子系统用 cmd 取真
 - 检查都是 CMake target，可以单独跑：`cmake --build build --target smoke-check` /
   `bench-check`（写 `build\bench.txt`）/ `fuzz-check`（30 s）/ `fuzz-10m`（验收 10 分钟）/
   `ime-soak`（10 分钟无头 IME/组合 soak）。
+- 10 分钟验收（`fuzz-10m`、`ime-soak`）在评审修复全部提交后跑一次；源码再改，旧日志只算草稿。
 - `tools/commit.ps1 -Message "..."` —— 跑 `check.ps1 -Fast`，通过才提交；同样用
   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\commit.ps1 -Message "..."`。
   pre-commit 钩子是 `sh` 脚本，沙箱里 `sh` 起不来（`Win32 error 5`），git 会直接拒绝提交；
@@ -51,7 +53,8 @@ cmd /c "build\xie.exe --smoke"   # 无窗口自检；GUI 子系统用 cmd 取真
   不要直接 `git push`：沙箱里 credential helper 会经 `sh` 启动并失败，脚本注释里有原因和做法。
 - 代码评审固定在一个提交上：先 commit（必要时打 tag），再开 `code-review`；两个 review
   subagent 返回前不改源码——改了行号会漂移，结论也可能已经过时。若评审期间必须改，对最终
-  HEAD 再跑一次评审。
+  HEAD 再跑一次评审。修复轮没有 hard finding 即停；judgement 项记成后续 issue。只改注释 /
+  文档的修复不必整轮重评。
 - 变异验证（临时改坏源码再复原）后先强制重编：删对应 `.obj`，或
   `cmake --build build --clean-first`。同一秒内复原的文件 mtime 可能不新于旧目标文件，
   make 会静默复用改坏的 obj，把"修复无效"演成假象。
@@ -68,6 +71,7 @@ cmd /c "build\xie.exe --smoke"   # 无窗口自检；GUI 子系统用 cmd 取真
 - `--shot out.png <选项>` —— 把一帧渲染成 PNG。**看界面用这个，不要让人去截图**；
   完整选项（`--file` / `--text` / `--select` / `--scroll` / `--preview` …）见 `README.md`。
   验收截图提交到 `docs/shots/`，issue 里引这个路径。
+  原生菜单 / 对话框 / IME 候选框不在 `--shot` 里，用 `visual-probe` skill。
   例：`build\xie.exe --shot docs\shots\issue-7-preview-m3.png --file test\sample-m3.md --preview`
 - `F12` 打开调试覆盖层（dpi、光标坐标、选区矩形数、IME 锚点偏移）
 

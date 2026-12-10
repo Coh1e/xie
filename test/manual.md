@@ -31,6 +31,8 @@
 | SPEC §3 的六条数字（打开、按键 P95、滚动 P95、内存、冷启动） | `--bench` 的 `1 MB` / `keystroke` / `scroll` / `10 MB` / `start` 行；`bench-check` 判预算；真实启动到首帧用 `--startup-probe`（≤ 300 ms 退出 0） |
 | 无头 fuzz：块表平铺、显示 1:1、撤销回原点、增量索引等于重建、私有内存与句柄包络 | `test_core --fuzz`；`fuzz-check`（30 s）与 `fuzz-10m`（600 s）target |
 | 中文 IME 的组合/提交/取消 10 分钟无崩溃、无泄漏、组合串不进缓冲、候选锚点逐字符前进且有限 | `--ime-soak 600`（`ime-soak` target）；候选框位置仍需真实输入法人工看 |
+| 原生菜单（含最近文件子菜单）的像素 | `visual-probe` skill：`--menu f` 无焦点打开菜单；子菜单用 `--keys alt+f,down,right`（需要交互桌面） |
+| 真实 IME 候选框位置 | `visual-probe` skill 截真实窗口；需要真实微软拼音 + 交互桌面，Low integrity 构建会假失败 |
 
 本机提示：`build\xie.exe` 是沙箱构建，带 Low 完整性标签；人工跑前把它复制到工作区外
 （如 `%USERPROFILE%\xie-manual.exe`）再启动，否则文件对话框/IME 可能假失败。

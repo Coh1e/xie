@@ -2378,6 +2378,21 @@ static int fuzz_bytes_are(const xie_buffer *b, const char *want, size_t want_len
     return want_len == 0 || memcmp(b->data, want, want_len) == 0;
 }
 
+/* Snapshot the buffer for the undo-cycle comparison. The capacity check is a
+ * fuzz invariant, not a formality: a cap rule that let an insert overshoot the
+ * snapshot would turn the memcpy into a heap overflow (the first version had
+ * exactly that bug and the review caught it). */
+static int fuzz_snapshot(char *dst, size_t cap, const xie_buffer *b, size_t *out_len)
+{
+    if (b->len >= cap) {
+        printf("fuzz FAIL: buffer %zu bytes does not fit a %zu-byte snapshot\n", b->len, cap);
+        return -1;
+    }
+    *out_len = b->len;
+    memcpy(dst, b->data ? b->data : "", b->len);
+    return 0;
+}
+
 /* The block-table and display-model invariants (SPEC §7). Returns 0 when the
  * text still tiles cleanly. */
 static int fuzz_check_text(const char *text, size_t len)
@@ -2609,8 +2624,14 @@ static int test_fuzz(double seconds)
         xie_buf_free(&buffer);
         return 1;
     }
-    size_t origin_len = buffer.len;
-    memcpy(origin, buffer.data ? buffer.data : "", origin_len);
+    size_t origin_len = 0;
+    if (fuzz_snapshot(origin, FUZZ_TEXT_MAX + 64, &buffer, &origin_len) != 0) {
+        xie_index_free(&incremental);
+        xie_undo_free(&undo);
+        xie_buf_free(&buffer);
+        free(origin);
+        return 1;
+    }
 
     char baseline_text[32], max_text[32], final_text[32];
     unsigned long long baseline = 0, max_private = 0, final_private = 0;
@@ -2624,6 +2645,7 @@ static int test_fuzz(double seconds)
     QueryPerformanceCounter(&t0);
     double next_sample = 0.0;
     double next_report = 5.0;
+    double next_heap_check = 5.0;
 
     int rc = 0;
     printf("fuzz: %.0f s budget, seed 0x%08x\n", seconds, s.rng);
@@ -2680,8 +2702,12 @@ static int test_fuzz(double seconds)
                 rc = 1;
                 break;
             }
-            size_t latest_len = buffer.len;
-            memcpy(latest, buffer.data ? buffer.data : "", latest_len);
+            size_t latest_len = 0;
+            if (fuzz_snapshot(latest, FUZZ_TEXT_MAX + 64, &buffer, &latest_len) != 0) {
+                free(latest);
+                rc = 1;
+                break;
+            }
 
             size_t undone = 0;
             while (xie_undo_apply(&undo, &buffer, 0, NULL) == 0) undone++;
@@ -2705,8 +2731,11 @@ static int test_fuzz(double seconds)
             xie_undo_reset(&undo);
             s.undo_cycles++;
 
-            origin_len = buffer.len;
-            memcpy(origin, buffer.data ? buffer.data : "", origin_len);
+            origin_len = 0;
+            if (fuzz_snapshot(origin, FUZZ_TEXT_MAX + 64, &buffer, &origin_len) != 0) {
+                rc = 1;
+                break;
+            }
             edits_in_cycle = 0;
         }
 
@@ -2731,6 +2760,17 @@ static int test_fuzz(double seconds)
                 if (bytes > max_private) max_private = bytes;
             }
             next_sample = elapsed + 0.25;
+        }
+
+        if (elapsed >= next_heap_check) {
+            /* A corrupt heap is not guaranteed to crash on the next line; ask
+             * Windows to walk it every few seconds so an overrun fails here. */
+            if (!HeapValidate(GetProcessHeap(), 0, NULL)) {
+                printf("fuzz FAIL: the process heap is corrupt after %zu edits\n", s.edits);
+                rc = 1;
+                break;
+            }
+            next_heap_check = elapsed + 5.0;
         }
 
         if (elapsed >= next_report) {
