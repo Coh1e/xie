@@ -2328,11 +2328,11 @@ static int fuzz_edit(fuzz_state *s, xie_undo *u, xie_buffer *b)
     unsigned int r = fuzz_next(&s->rng);
     s->now += (r % 11 == 0) ? (XIE_UNDO_MERGE_MS + 1) : (r % 60);
 
-    /* Keep the document in a band where the block table is worth checking:
-     * below the floor it only grows, above the ceiling it only shrinks. An
-     * unbounded walk would also make memory a function of time and hide a
-     * real leak. */
-    if (b->len > FUZZ_TEXT_MAX) {
+    /* Keep the document in a band where the block table is worth checking.
+     * The ceiling reserves a chunk of headroom: an insert is allowed from
+     * below it but must never push the buffer past FUZZ_TEXT_MAX, because the
+     * undo cycle copies the buffer into an FUZZ_TEXT_MAX + 1 byte snapshot. */
+    if (b->len + 64 >= FUZZ_TEXT_MAX) {
         const size_t n = 8192;
         size_t pos = (r >> 8) % (b->len - n + 1);
         if (xie_undo_record(u, pos, b->data + pos, n, NULL, 0, s->now) != 0) return -1;
@@ -2598,8 +2598,10 @@ static int test_fuzz(double seconds)
         }
     }
 
-    /* The origin of the current undo cycle. Bounded by FUZZ_TEXT_MAX. */
-    char *origin = (char *)malloc(FUZZ_TEXT_MAX + 1);
+    /* The origin of the current undo cycle. Bounded by FUZZ_TEXT_MAX; the
+     * extra 64 bytes are defence in depth against a future edit rule that
+     * overshoots by one chunk. */
+    char *origin = (char *)malloc(FUZZ_TEXT_MAX + 64);
     if (!origin) {
         printf("fuzz FAIL: out of memory\n");
         xie_index_free(&incremental);
@@ -2613,6 +2615,7 @@ static int test_fuzz(double seconds)
     char baseline_text[32], max_text[32], final_text[32];
     unsigned long long baseline = 0, max_private = 0, final_private = 0;
     unsigned long long handles_before = fuzz_handle_count();
+    unsigned long long handles_warm = 0;
     unsigned long long handles_after = handles_before;
     size_t edits_in_cycle = 0;
 
@@ -2671,7 +2674,7 @@ static int test_fuzz(double seconds)
          * supposed to grow". */
         edits_in_cycle++;
         if (edits_in_cycle >= FUZZ_UNDO_BATCH) {
-            char *latest = (char *)malloc(FUZZ_TEXT_MAX + 1);
+            char *latest = (char *)malloc(FUZZ_TEXT_MAX + 64);
             if (!latest) {
                 printf("fuzz FAIL: out of memory for the redo copy\n");
                 rc = 1;
@@ -2719,9 +2722,12 @@ static int test_fuzz(double seconds)
             final_private = bytes;
             /* The first three seconds are warm-up: heaps and the CRT settle
              * from a cold start. Only the envelope after that is the leak
-             * signal. */
+             * signal, and the handle baseline is taken at the same moment. */
             if (elapsed * 1000.0 >= (double)FUZZ_WARMUP_MS) {
-                if (baseline == 0) baseline = bytes;
+                if (baseline == 0) {
+                    baseline = bytes;
+                    handles_warm = fuzz_handle_count();
+                }
                 if (bytes > max_private) max_private = bytes;
             }
             next_sample = elapsed + 0.25;
@@ -2736,24 +2742,36 @@ static int test_fuzz(double seconds)
         }
     }
 
-    free(origin);
-
     if (rc == 0) {
         /* One last check on the final text, plus the undo cycle that is in
          * progress: the budget can end mid-cycle, and the origin promise must
-         * hold for the text as it stands. */
+         * hold for the edits made so far. */
         if (fuzz_check_text(buffer.data ? buffer.data : "", buffer.len) != 0) rc = 1;
+        if (rc == 0 && edits_in_cycle > 0) {
+            size_t undone = 0;
+            while (xie_undo_apply(&undo, &buffer, 0, NULL) == 0) undone++;
+            if (!fuzz_bytes_are(&buffer, origin, origin_len)) {
+                printf("fuzz FAIL: the final partial cycle does not undo to its origin "
+                       "(%zu edits, %zu undone)\n",
+                       edits_in_cycle, undone);
+                rc = 1;
+            } else {
+                s.undo_cycles++;
+            }
+        }
     }
+
+    free(origin);
 
     handles_after = fuzz_handle_count();
 
     if (rc == 0) {
-        if (baseline == 0 || max_private == 0) {
+        if (baseline == 0 || max_private == 0 || handles_warm == 0) {
             printf("fuzz FAIL: the run was too short to sample memory after warm-up\n");
             rc = 1;
         } else if (max_private - baseline > FUZZ_LEAK_BUDGET_BYTES) {
             rc = 1;
-        } else if (handles_after > handles_before + 4) {
+        } else if (handles_after > handles_warm + 4) {
             rc = 1;
         }
     }
@@ -2764,18 +2782,18 @@ static int test_fuzz(double seconds)
         fuzz_format_mb(final_private, final_text, sizeof(final_text));
         printf("fuzz: %zu edits, %zu block checks, %zu undo cycles, %zu index rebuilds\n", s.edits,
                s.block_checks, s.undo_cycles, s.index_rebuilds);
-        printf("fuzz: private baseline %s, peak %s, final %s; handles %llu -> %llu\n",
-               baseline_text, max_text, final_text, handles_before, handles_after);
+        printf("fuzz: private baseline %s, peak %s, final %s; handles %llu -> %llu (warm %llu)\n",
+               baseline_text, max_text, final_text, handles_before, handles_after, handles_warm);
         printf("fuzz OK\n");
     } else if (baseline != 0) {
         fuzz_format_mb(baseline, baseline_text, sizeof(baseline_text));
         fuzz_format_mb(max_private, max_text, sizeof(max_text));
         fuzz_format_mb(final_private, final_text, sizeof(final_text));
         printf("fuzz FAIL: memory baseline %s, peak %s, final %s (budget %llu MB growth), "
-               "handles %llu -> %llu\n",
+               "handles %llu -> %llu (warm %llu)\n",
                baseline_text, max_text, final_text,
                (unsigned long long)(FUZZ_LEAK_BUDGET_BYTES / (1024ull * 1024ull)), handles_before,
-               handles_after);
+               handles_after, handles_warm);
     }
 
     xie_index_free(&incremental);

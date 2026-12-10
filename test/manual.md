@@ -30,7 +30,7 @@
 | 窗口几何与最近文件：settings.ini 往返（含负坐标、非 ASCII、去重、10 条上限）、还原 clamp、菜单 `WM_COMMAND` 打开最近文件、几何保存/还原 | `--smoke`：`xie_smoke_settings` / `xie_smoke_window_state` |
 | SPEC §3 的六条数字（打开、按键 P95、滚动 P95、内存、冷启动） | `--bench` 的 `1 MB` / `keystroke` / `scroll` / `10 MB` / `start` 行；`check.ps1` 判预算 |
 | 无头 fuzz：块表平铺、显示 1:1、撤销回原点、增量索引等于重建、私有内存与句柄包络 | `test_core --fuzz`；`fuzz-check`（30 s）与 `fuzz-10m`（600 s）target |
-| 中文 IME 的组合/提交/取消 10 分钟无崩溃、无泄漏、字符锚点有限 | `--ime-soak 600`（`ime-soak` target）；候选框位置仍需真实输入法人工看 |
+| 中文 IME 的组合/提交/取消 10 分钟无崩溃、无泄漏、组合串不进缓冲、候选锚点逐字符前进且有限 | `--ime-soak 600`（`ime-soak` target）；候选框位置仍需真实输入法人工看 |
 
 本机提示：`build\xie.exe` 是沙箱构建，带 Low 完整性标签；人工跑前把它复制到工作区外
 （如 `%USERPROFILE%\xie-manual.exe`）再启动，否则文件对话框/IME 可能假失败。

@@ -165,6 +165,17 @@ static int write_number(const wchar_t *section, const wchar_t *key, long value, 
     return WritePrivateProfileStringW(section, key, buf, path) ? 0 : -1;
 }
 
+/* Write one numbered key (`prefix%d`). The collapse set and the recent list
+ * share this so their key format cannot drift. A NULL value deletes the key. */
+static int write_indexed_key(const wchar_t *section, const wchar_t *prefix, size_t index,
+                             const wchar_t *value, const wchar_t *path)
+{
+    wchar_t key[64];
+    _snwprintf(key, 64, L"%ls%zu", prefix, index);
+    key[63] = 0;
+    return WritePrivateProfileStringW(section, key, value, path) ? 0 : -1;
+}
+
 int xie_settings_load(xie_settings *settings, const wchar_t *path)
 {
     if (!settings || !path) return -1;
@@ -283,10 +294,8 @@ int xie_settings_save(const xie_settings *settings, const wchar_t *path)
     if (!WritePrivateProfileStringW(L"tree", L"collapsed_count", count, path)) return -1;
 
     for (size_t i = 0; i < settings->ncollapsed; i++) {
-        wchar_t key[64];
-        _snwprintf(key, 64, L"collapsed%zu", i);
-        key[63] = 0;
-        if (!WritePrivateProfileStringW(L"tree", key, settings->collapsed[i], path)) return -1;
+        if (write_indexed_key(L"tree", L"collapsed", i, settings->collapsed[i], path) != 0)
+            return -1;
     }
 
     /* [window] only once the window has actually been placed. Reading a zero
@@ -309,18 +318,12 @@ int xie_settings_save(const xie_settings *settings, const wchar_t *path)
     count[31] = 0;
     if (!WritePrivateProfileStringW(L"recent", L"count", count, path)) return -1;
     for (size_t i = 0; i < settings->nrecent; i++) {
-        wchar_t key[32];
-        _snwprintf(key, 32, L"file%zu", i);
-        key[31] = 0;
-        if (!WritePrivateProfileStringW(L"recent", key, settings->recent[i], path)) return -1;
+        if (write_indexed_key(L"recent", L"file", i, settings->recent[i], path) != 0) return -1;
     }
     /* Drop keys left over from a longer list: `count` already hides them, but a
      * human reading the INI should not see files that are no longer recent. */
     for (size_t i = settings->nrecent; i < XIE_SETTINGS_RECENT_MAX; i++) {
-        wchar_t key[32];
-        _snwprintf(key, 32, L"file%zu", i);
-        key[31] = 0;
-        WritePrivateProfileStringW(L"recent", key, NULL, path);
+        write_indexed_key(L"recent", L"file", i, NULL, path);
     }
     return 0;
 }
