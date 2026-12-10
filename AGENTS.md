@@ -30,8 +30,8 @@ cmd /c "build\xie.exe --smoke"   # 无窗口自检；GUI 子系统用 cmd 取真
 默认构建会顺带跑 `utf8-check`：源码被外部工具改坏编码时，下一次 `cmake --build build` 就红，
 不用等门禁。
 
-窗口类行为以 `test/manual.md` 为准；`--shot` 只覆盖自绘内容，原生菜单 / 对话框 / IME 候选框
-用 `visual-probe` skill 截真实窗口。
+窗口类行为只能人工验证，清单在 `test/manual.md`。`--shot` 只覆盖自绘内容；
+原生菜单 / 对话框 / IME 候选框可以用 `visual-probe` skill 截真实窗口作为证据。
 
 ## 验证入口
 

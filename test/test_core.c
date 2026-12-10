@@ -2331,7 +2331,7 @@ static int fuzz_edit(fuzz_state *s, xie_undo *u, xie_buffer *b)
     /* Keep the document in a band where the block table is worth checking.
      * The ceiling reserves a chunk of headroom: an insert is allowed from
      * below it but must never push the buffer past FUZZ_TEXT_MAX, because the
-     * undo cycle copies the buffer into an FUZZ_TEXT_MAX + 1 byte snapshot. */
+     * undo cycle copies the buffer into a FUZZ_TEXT_MAX + 64 byte snapshot. */
     if (b->len + 64 >= FUZZ_TEXT_MAX) {
         const size_t n = 8192;
         size_t pos = (r >> 8) % (b->len - n + 1);
@@ -2763,8 +2763,10 @@ static int test_fuzz(double seconds)
         }
 
         if (elapsed >= next_heap_check) {
-            /* A corrupt heap is not guaranteed to crash on the next line; ask
-             * Windows to walk it every few seconds so an overrun fails here. */
+            /* Best effort: a small overrun can land in the next block's slack
+             * and a large one aborts the process before this prints (a crash
+             * is still a failing exit code). This catches the overruns that
+             * corrupt the heap in place. */
             if (!HeapValidate(GetProcessHeap(), 0, NULL)) {
                 printf("fuzz FAIL: the process heap is corrupt after %zu edits\n", s.edits);
                 rc = 1;
@@ -2799,6 +2801,13 @@ static int test_fuzz(double seconds)
                 s.undo_cycles++;
             }
         }
+    }
+
+    /* The last interval between checks (and every run shorter than 5 s) gets
+     * one walk too, so the final state is covered. */
+    if (rc == 0 && !HeapValidate(GetProcessHeap(), 0, NULL)) {
+        printf("fuzz FAIL: the process heap is corrupt at the end of the run\n");
+        rc = 1;
     }
 
     free(origin);
