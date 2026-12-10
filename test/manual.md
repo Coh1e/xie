@@ -24,7 +24,7 @@
 | 树：扫描过滤（含 .git/隐藏/重解析点谓词）、排序、根外判定、折叠重扫保持、watcher 新建/改名/删除最终反映 | `--smoke`：`xie_smoke_tree` |
 | 笔记根 + 折叠状态的 settings.ini 往返（含非 ASCII 路径、写失败返回错误） | `--smoke`：`xie_smoke_settings` |
 | 索引：`[[键]]` 语法（别名/锚点/空/跨行/代码块与行内代码不算）、键解析、同键冲突 | `test_core`：`test_index_*` |
-| 面板：三条入链与上下文行、出链的解析/未解析/冲突、键冲突警告、`Ctrl+P` 两个字符命中、保存与 watcher 增量、绘制像素 | `--smoke`：`xie_smoke_panels`；`--shot --palette` 出 PNG |
+| 面板：三条入链与上下文行、出链的解析/未解析/冲突、键冲突警告、`Ctrl+P` 两个字符命中、保存与 watcher 增量、绘制像素 | `--smoke`：`xie_smoke_panels`；`--shot --quick` 出 PNG |
 | 1 万文件根目录扫描预算（≤ 3 s）与 watcher 端到端（≤ 1 s） | `--bench` 的 `vault` 行；超预算返回非零 |
 | 1 万文件链接索引全量扫描（≤ 3 s）与 1 万条入链的面板行模型 | `--bench` 的 `index` 行；超预算返回非零 |
 

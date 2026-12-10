@@ -74,6 +74,11 @@ void xie_index_clear(xie_index *index);
  * markdown paths, so this is the key rule in one place. */
 const wchar_t *xie_index_key_of_path(const wchar_t *rel, size_t *len);
 
+/* 1 when `key` (NUL-terminated) equals the key slice `slice`/`slice_len`, ASCII
+ * case-insensitive. The one implementation of the key rule: resolution and the
+ * panel's backlink scan both call it, so they cannot disagree. */
+int xie_index_key_matches(const wchar_t *key, const wchar_t *slice, size_t slice_len);
+
 void xie_index_note_init(xie_index_note *note);
 void xie_index_note_free(xie_index_note *note);
 

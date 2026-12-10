@@ -31,9 +31,9 @@ git config core.hooksPath .githooks                                   # 让 pre-
 ```
 
 `--shot out.png [--file <路径>] [--vault <目录>] [--text <文本>] [--type <文本>] [--compose <文本>]
-[--select <a>,<b>] [--scroll <dips>] [--preview] [--palette <文本>]` 会把一帧渲染成 PNG，便于不看屏幕就核对绘制结果
+[--select <a>,<b>] [--scroll <dips>] [--preview] [--quick <文本>]` 会把一帧渲染成 PNG，便于不看屏幕就核对绘制结果
 （`--file` 渲染任意文档，`--vault` 把树侧栏渲染成指定笔记根，`--preview` 渲染预览而不是源码，
-`--palette` 打开 Ctrl+P 快速跳转并键入查询）。验收截图提交在 [`docs/shots/`](docs/shots/)。
+`--quick` 打开 Ctrl+P 快速跳转并键入查询）。验收截图提交在 [`docs/shots/`](docs/shots/)。
 
 ## 运行
 

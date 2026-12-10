@@ -400,7 +400,7 @@ static void app_paint(HWND hwnd)
         else
             xie_ed_paint(&g.ed, rt, &g.pal, XIE_CONTENT_X, XIE_TEXT_Y);
 
-        /* The Ctrl+P palette floats over the content area. */
+        /* The Ctrl+P quick jump floats over the content area. */
         if (g.panels && xie_panels_quick_active(g.panels)) {
             xie_panels_quick_paint(g.panels, rt, &g.pal, g.fmt_tree, g.dw_factory, XIE_CONTENT_X,
                                    XIE_TEXT_Y, g.ed.view_w, g.ed.view_h);
@@ -881,9 +881,9 @@ static void ime_read(HWND hwnd, LPARAM flags)
     ImmReleaseContext(hwnd, himc);
 }
 
-/* The same two strings, delivered to the palette's query instead of the
+/* The same two strings, delivered to the quick jump's query instead of the
  * document (Ctrl+P has to find notes by their Chinese names). */
-static void ime_read_palette(HWND hwnd, LPARAM flags)
+static void ime_read_quick(HWND hwnd, LPARAM flags)
 {
     HIMC himc = ImmGetContext(hwnd);
     if (!himc) return;
@@ -921,8 +921,8 @@ static void ime_read_palette(HWND hwnd, LPARAM flags)
 static int g_in_ime_sync;
 
 /* Screen rect of the caret (plus calibration offsets), in pixels. While the
- * palette is open it owns the composition, so the candidate window follows the
- * palette's query caret instead of the document's. */
+ * quick jump is open it owns the composition, so the candidate window follows
+ * its query caret instead of the document's. */
 static void ime_anchor(HWND hwnd, POINT *origin, RECT *rect)
 {
     float cx, cy, ch;
@@ -1041,10 +1041,27 @@ static BOOL ime_query_char_position(IMECHARPOSITION *info)
 {
     float x, y, h;
     if (g.panels && xie_panels_quick_active(g.panels)) {
-        /* The palette draws its composition as one run; each character is one
-         * advance further right. */
         xie_panels_quick_caret(g.panels, &x, &y, &h);
-        x += (float)info->dwCharPos * (h > 0.0f ? h * 0.7f : 8.0f);
+        /* The composition is one run after the query, so each character's
+         * position is the measured width of the prefix (ADR-0005): the same
+         * answer the editor gives, not a guessed advance. */
+        const WCHAR *comp = NULL;
+        UINT32 comp_len = 0;
+        xie_panels_quick_composition(g.panels, &comp, &comp_len);
+        if (comp && comp_len > 0 && g.dw_factory && g.fmt_tree) {
+            IDWriteTextLayout *layout = NULL;
+            if (SUCCEEDED(IDWriteFactory_CreateTextLayout(g.dw_factory, comp, comp_len, g.fmt_tree,
+                                                          600.0f, 40.0f, &layout))) {
+                UINT32 at = info->dwCharPos < comp_len ? info->dwCharPos : comp_len;
+                DWRITE_HIT_TEST_METRICS metrics;
+                float px = 0.0f, py = 0.0f;
+                if (SUCCEEDED(IDWriteTextLayout_HitTestTextPosition(layout, FALSE, at, &px, &py,
+                                                                    &metrics))) {
+                    x += px;
+                }
+                IDWriteTextLayout_Release(layout);
+            }
+        }
     } else {
         xie_ed_composition_point(&g.ed, info->dwCharPos, &x, &y, &h);
         y -= g.ed.scroll;
@@ -1111,7 +1128,7 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case XIE_WM_PANELS_READY:
         /* The background index moved: rebuild the rows and repaint. Polling
-         * also refreshes the palette's matches while it is open. */
+         * also refreshes the quick jump's matches while it is open. */
         if (g.panels && xie_panels_poll(g.panels)) InvalidateRect(hwnd, NULL, FALSE);
         return 0;
 
@@ -1187,10 +1204,10 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         }
-        /* The palette owns the keyboard while it is open: every key either
+        /* The quick jump owns the keyboard while it is open: every key either
          * drives it or is swallowed, so nothing leaks into the editor behind
-         * it. While the IME composes, only Esc is ours (closing the palette);
-         * the rest belongs to the composition. */
+         * it. While the IME composes, only Esc is ours (closing it); the rest
+         * belongs to the composition. */
         if (g.panels && xie_panels_quick_active(g.panels)) {
             xie_quick_result result = XIE_QUICK_NONE;
             if (!xie_panels_quick_composing(g.panels) || wp == VK_ESCAPE) {
@@ -1329,6 +1346,9 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SetFocus(hwnd);
         float x = (float)GET_X_LPARAM(lp) / g.scale;
         float y = (float)GET_Y_LPARAM(lp) / g.scale;
+        /* The quick jump is keyboard-driven; a click behind it must not move
+         * the caret or open another note. */
+        if (g.panels && xie_panels_quick_active(g.panels)) return 0;
         if (app_sidebar_at(x)) {
             RECT rc;
             GetClientRect(hwnd, &rc);
@@ -1374,6 +1394,8 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_MOUSEWHEEL: {
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        /* Same rule as the click: the quick jump owns the input while open. */
+        if (g.panels && xie_panels_quick_active(g.panels)) return 0;
         POINT cursor;
         cursor.x = GET_X_LPARAM(lp);
         cursor.y = GET_Y_LPARAM(lp);
@@ -1426,26 +1448,28 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return DefWindowProcW(hwnd, msg, wp, lp);
 
     case WM_IME_STARTCOMPOSITION:
-        if (g.preview_on) return 0;
+        /* The quick jump can be open over the preview, and it owns the
+         * composition then: Ctrl+P must find Chinese names in either view. */
         if (g.panels && xie_panels_quick_active(g.panels)) {
             xie_panels_quick_ime_start(g.panels);
             ime_sync(hwnd);
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         }
+        if (g.preview_on) return 0;
         xie_ed_ime_start(&g.ed);
         ime_sync(hwnd);
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
 
     case WM_IME_COMPOSITION:
-        if (g.preview_on) return 0;
         if (g.panels && xie_panels_quick_active(g.panels)) {
-            ime_read_palette(hwnd, lp);
+            ime_read_quick(hwnd, lp);
             ime_sync(hwnd);
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         }
+        if (g.preview_on) return 0;
         ime_read(hwnd, lp);
         app_sync_dirty();
         ime_sync(hwnd);
@@ -1453,14 +1477,14 @@ static LRESULT CALLBACK app_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_IME_NOTIFY:
-        if (g.preview_on) return 0;
+        if (g.preview_on && !(g.panels && xie_panels_quick_active(g.panels))) return 0;
         if (wp == IMN_OPENCANDIDATE || wp == IMN_CHANGECANDIDATE) {
             ime_sync(hwnd);
         }
         return 0;
 
     case WM_IME_REQUEST:
-        if (g.preview_on) return 0;
+        if (g.preview_on && !(g.panels && xie_panels_quick_active(g.panels))) return 0;
         if (wp == IMR_QUERYCHARPOSITION && lp) {
             return ime_query_char_position((IMECHARPOSITION *)lp) ? TRUE : FALSE;
         }
@@ -3434,9 +3458,9 @@ static int xie_smoke_panels(IDWriteFactory *dw, IDWriteTextFormat *fmt)
         if (!second || wcscmp(second, L"b.md") != 0) rc = 12;
         if (!third || wcscmp(third, L"c.md") != 0) rc = 12;
         /* Each reference's context line, verbatim. */
-        if (!smoke_panel_row(panels, XIE_PANEL_CONTEXT, L"one [[target]] two")) rc = 13;
-        if (!smoke_panel_row(panels, XIE_PANEL_CONTEXT, L"see [[target]] here")) rc = 13;
-        if (!smoke_panel_row(panels, XIE_PANEL_CONTEXT, L"[[TARGET]]")) rc = 13;
+        if (!smoke_panel_row(panels, XIE_PANEL_DETAIL, L"one [[target]] two")) rc = 13;
+        if (!smoke_panel_row(panels, XIE_PANEL_DETAIL, L"see [[target]] here")) rc = 13;
+        if (!smoke_panel_row(panels, XIE_PANEL_DETAIL, L"[[TARGET]]")) rc = 13;
         /* The row opens the referencing file at the link, not at byte 0. */
         const xie_panel_row *in_a = smoke_panel_row(panels, XIE_PANEL_BACKLINK, L"a.md");
         if (!in_a || !in_a->rel || wcscmp(in_a->rel, L"a.md") != 0 || in_a->offset != 4) rc = 14;
@@ -3472,7 +3496,7 @@ static int xie_smoke_panels(IDWriteFactory *dw, IDWriteTextFormat *fmt)
          * and it is listed with its context line rather than as a backlink. */
         if (!smoke_panel_row(panels, XIE_PANEL_HEAD, L"\u672A\u89E3\u6790 (1)")) rc = 32;
         if (smoke_panel_rows_of(panels, XIE_PANEL_BACKLINK) != 0) rc = 32;
-        if (!smoke_panel_row(panels, XIE_PANEL_CONTEXT, L"[[solo]] [[missing]] [[dup]]")) rc = 33;
+        if (!smoke_panel_row(panels, XIE_PANEL_DETAIL, L"[[solo]] [[missing]] [[dup]]")) rc = 33;
         /* This note's own links are still classified. */
         if (!smoke_panel_row(panels, XIE_PANEL_HEAD, L"\u51FA\u94FE (1)")) rc = 34;
     }
@@ -3494,7 +3518,7 @@ static int xie_smoke_panels(IDWriteFactory *dw, IDWriteTextFormat *fmt)
             rc = 40;
     }
 
-    /* --- the panel and the palette paint something ------------------------- */
+    /* --- the panel and the quick jump paint something ----------------------- */
     if (rc == 0) {
         offscreen off;
         if (app_offscreen_new(320, 300, &off) != 0) {
@@ -3590,8 +3614,8 @@ static int xie_smoke_panels(IDWriteFactory *dw, IDWriteTextFormat *fmt)
                 xie_panels_quick_close(panels);
             }
 
-            /* The palette paints its query and matches, and records where the
-             * IME candidate window should go. */
+            /* The quick jump paints its query and matches, and records where
+             * the IME candidate window should go. */
             if (rc == 0) {
                 xie_panels_quick_open(panels);
                 xie_panels_quick_char(panels, L't');
@@ -3600,17 +3624,17 @@ static int xie_smoke_panels(IDWriteFactory *dw, IDWriteTextFormat *fmt)
                 ID2D1RenderTarget_Clear(off.rt, &k_bg);
                 xie_panels_quick_paint(panels, off.rt, &pal, fmt, dw, 0.0f, 0.0f, 600.0f, 300.0f);
                 ID2D1RenderTarget_EndDraw(off.rt, NULL, NULL);
-                /* Count again: the palette's border alone would pass a
-                 * "any pixel" probe. The query, its composition and a result
-                 * row are far more than this. */
+                /* Count dark pixels: the quick jump's fill and border are
+                 * light, so only drawn text can produce these. (Counting "not
+                 * the page background" would pass on the fill alone.) */
                 marked = 0;
                 for (int y = 0; y < 200; y++) {
                     for (int x = 0; x < 600; x++) {
                         if (app_pixel(off.bmp, x, y, px) != 0) continue;
-                        if (!app_pixel_is(px, &k_bg)) marked++;
+                        if (px[0] < 120 && px[1] < 120 && px[2] < 120) marked++;
                     }
                 }
-                if (marked < 200) rc = 58;
+                if (marked < 100) rc = 58;
                 float qx = 0.0f, qy = 0.0f, qh = 0.0f;
                 xie_panels_quick_caret(panels, &qx, &qy, &qh);
                 if (qx <= 0.0f || qy <= 0.0f || qh <= 0.0f) rc = 59;
@@ -3876,7 +3900,7 @@ int xie_smoke(void)
         /* Vault scan, tree model wiring, watcher debounce and outside rule. */
         if (rc == 0 && xie_smoke_tree() != 0) rc = 25;
 
-        /* Link index, backlink rows and the Ctrl+P palette (#8). */
+        /* Link index, backlink rows and the Ctrl+P quick jump (#8). */
         if (rc == 0 && xie_smoke_panels(g.dw_factory, g.fmt_tree) != 0) rc = 26;
 
         /* Soft-wrap model (ADR-0010 slice 1): visual counts, index, resize. */
@@ -4080,12 +4104,12 @@ int xie_shot(const char *path, const xie_shot_ops *ops)
             if (tree) xie_tree_viewport(tree, XIE_SIDEBAR_W, (float)H - XIE_PANEL_H);
             xie_panels_viewport(panels, XIE_SIDEBAR_W, XIE_PANEL_H);
 
-            /* --palette: render the Ctrl+P palette with a query already typed,
+            /* --quick: render the Ctrl+P quick jump with a query already typed,
              * so the acceptance screenshot can show the found note. */
-            if (panels && ops && ops->palette && ops->palette[0]) {
+            if (panels && ops && ops->quick && ops->quick[0]) {
                 if (xie_panels_quick_open(panels)) {
                     WCHAR wide[256];
-                    int n = MultiByteToWideChar(CP_UTF8, 0, ops->palette, -1, wide, 256);
+                    int n = MultiByteToWideChar(CP_UTF8, 0, ops->quick, -1, wide, 256);
                     for (int k = 0; k < n - 1; k++) xie_panels_quick_char(panels, wide[k]);
                 }
             }
@@ -4165,12 +4189,15 @@ static int bench_tree_wait(xie_tree *tree, const wchar_t *rel, int present, DWOR
 /* "10k files, index scan <= 3 s" (issue #8, SPEC M4). The scan runs in the
  * panel's worker, off the UI thread; this times the same work synchronously so
  * the budget is measurable. The rows for a note with 10k backlinks are timed
- * too: that is what clicking it costs before the panel can draw. Returns
- * nonzero on a budget failure, which --bench turns into its exit code. */
-static int xie_bench_panels(const WCHAR *root, double *index_ms, double *model_ms)
+ * too (that is what clicking it costs before the panel can draw), and so is the
+ * Ctrl+P match over the same 10k names, which the UI thread does on every
+ * keystroke while the quick jump is open. Returns nonzero on a budget failure,
+ * which --bench turns into its exit code. */
+static int xie_bench_panels(const WCHAR *root, double *index_ms, double *model_ms, double *quick_ms)
 {
     *index_ms = 0.0;
     *model_ms = 0.0;
+    *quick_ms = 0.0;
 
     xie_panels *panels = xie_panels_create(NULL);
     if (!panels) return 1;
@@ -4192,13 +4219,24 @@ static int xie_bench_panels(const WCHAR *root, double *index_ms, double *model_m
     int inside = xie_panels_set_current(panels, target);
     *model_ms = open_now_ms() - m0;
     size_t listed = smoke_panel_rows_of(panels, XIE_PANEL_BACKLINK);
+
+    double q0 = open_now_ms();
+    int opened = xie_panels_quick_open(panels);
+    xie_panels_quick_char(panels, L't');
+    xie_panels_quick_char(panels, L'a');
+    *quick_ms = open_now_ms() - q0;
+    int matched = opened ? xie_panels_quick_active(panels) : 0;
+    xie_panels_quick_close(panels);
+
     xie_panels_destroy(panels);
 
     /* The cap lists 50 of the 10k references; a model that lists all of them
      * would have loaded 10k context lines. */
     if (!inside || listed != 50) return 1;
+    if (!matched) return 1;
     if (*index_ms > 3000.0) return 1;
     if (*model_ms > 100.0) return 1;
+    if (*quick_ms > 50.0) return 1;
     return 0;
 }
 
@@ -4288,13 +4326,14 @@ static int xie_bench_vault(void)
         xie_tree_destroy(tree);
     }
 
-    /* The link index over the same 10k files, and the rows for a note that all
-     * of them reference (SPEC M4: scan <= 3 s). */
+    /* The link index over the same 10k files, the rows for a note that all of
+     * them reference, and the Ctrl+P match (SPEC M4: scan <= 3 s). */
     double index_ms = 0.0;
     double model_ms = 0.0;
+    double quick_ms = 0.0;
     int panel_rc = 1;
     if (have_target && scanned == (size_t)(dirs * per_dir) + 1) {
-        panel_rc = xie_bench_panels(root, &index_ms, &model_ms);
+        panel_rc = xie_bench_panels(root, &index_ms, &model_ms, &quick_ms);
     }
 
     FILE *f = fopen("bench.txt", "a");
@@ -4304,10 +4343,10 @@ static int xie_bench_vault(void)
                     "watch_ms", "total_ms");
             fprintf(f, "%8s %9zu %11.2f %11.2f %11.2f %11.2f\n", "10k", scanned, best_scan,
                     build_ms, watch_ms, best_scan + build_ms);
-            fprintf(f, "\n%8s %9s %11s %11s %11s\n", "index", "files", "scan_ms", "backlinks",
-                    "model_ms");
-            fprintf(f, "%8s %9zu %11.2f %11s %11.2f\n", "10k", scanned, index_ms,
-                    panel_rc == 0 ? "50" : "?", model_ms);
+            fprintf(f, "\n%8s %9s %11s %11s %11s %11s\n", "index", "files", "scan_ms", "backlinks",
+                    "model_ms", "quick_ms");
+            fprintf(f, "%8s %9zu %11.2f %11s %11.2f %11.2f\n", "10k", scanned, index_ms,
+                    panel_rc == 0 ? "50" : "?", model_ms, quick_ms);
         } else {
             fprintf(f, "\nvault bench: could not create/scan 10k files\n");
         }

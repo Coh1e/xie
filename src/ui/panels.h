@@ -3,7 +3,7 @@
  * The link index itself lives in src/core/index.c and is pure C (xie_index).
  * This file owns everything that needs Windows: the background scan that reads
  * the files, the ReadDirectoryChangesW watcher that keeps it current, the rows
- * the sidebar's bottom area draws, and the palette that finds a note by name.
+ * the sidebar's bottom area draws, and the quick jump that finds a note by name.
  * window.c only translates messages, paints what this module prepares, and
  * dispatches the click back through xie_panels_click.
  *
@@ -34,8 +34,8 @@
 
 #define XIE_WM_PANELS_READY (WM_APP + 13)
 
-/* Longest palette query, in UTF-16 units. A note name is at most 255 units, and
- * the query only narrows; more is not useful and would only cost redraws. */
+/* Longest quick-jump query, in UTF-16 units. A note name is at most 255 units,
+ * and the query only narrows; more is not useful and would only cost redraws. */
 #define XIE_QUICK_MAX 64
 
 typedef struct xie_panels xie_panels;
@@ -49,7 +49,7 @@ typedef enum {
     XIE_PANEL_HEAD,        /* section header, e.g. 入链 (3) */
     XIE_PANEL_WARN,        /* key collision */
     XIE_PANEL_BACKLINK,    /* a file that references this note */
-    XIE_PANEL_CONTEXT,     /* the line that reference sits on */
+    XIE_PANEL_DETAIL,      /* indented second line: a context line or a "还有 N 条" count */
     XIE_PANEL_OUT,         /* an outgoing link with one target */
     XIE_PANEL_UNRESOLVED   /* a link that names no file or several */
 } xie_panel_row_kind;
@@ -59,7 +59,7 @@ typedef struct {
     const wchar_t *text;
     const wchar_t *rel;
     size_t offset;
-    int indent; /* 0 = header / message, 1 = row, 2 = context line */
+    int indent; /* 0 = header / message, 1 = row, 2 = detail line */
 } xie_panel_row;
 
 xie_panels *xie_panels_create(HWND hwnd);
@@ -107,9 +107,9 @@ int xie_panels_click(xie_panels *panels, float x, float y, wchar_t *abs, size_t 
 
 /* ---------------------------------------------------------- quick jump */
 
-/* Ctrl+P. Returns 1 when the palette is open afterwards (the caller then routes
- * keys and characters here instead of to the editor); 0 when there is no vault
- * to search. */
+/* Ctrl+P. Returns 1 when the quick jump is open afterwards (the caller then
+ * routes keys and characters here instead of to the editor); 0 when there is no
+ * vault to search. */
 int xie_panels_quick_open(xie_panels *panels);
 int xie_panels_quick_active(const xie_panels *panels);
 void xie_panels_quick_close(xie_panels *panels);
@@ -117,20 +117,25 @@ void xie_panels_quick_close(xie_panels *panels);
 /* What a key did: nothing, close, or open the highlighted match. */
 typedef enum { XIE_QUICK_NONE = 0, XIE_QUICK_CLOSED, XIE_QUICK_ACCEPT } xie_quick_result;
 
-/* Esc / Enter / Up / Down / Backspace while the palette is open. Any other key
- * is the palette's to swallow (the caller must not pass it to the editor). */
+/* Esc / Enter / Up / Down / Backspace while the quick jump is open. Any other
+ * key is its to swallow (the caller must not pass it to the editor). */
 xie_quick_result xie_panels_quick_key(xie_panels *panels, UINT vk);
 
 /* A WM_CHAR character: appended to the query and matched again. */
 void xie_panels_quick_char(xie_panels *panels, WCHAR ch);
 
-/* IME composition inside the palette: the composition is drawn after the query
- * (underlined) and the committed result is appended to it. Without this the
- * palette could not find a note by a Chinese name. */
+/* IME composition inside the quick jump: the composition is drawn after the
+ * query (underlined) and the committed result is appended to it. Without this
+ * the query could not find a note by a Chinese name. */
 void xie_panels_quick_ime_start(xie_panels *panels);
 void xie_panels_quick_ime_compose(xie_panels *panels, const WCHAR *s, UINT32 n);
 void xie_panels_quick_ime_result(xie_panels *panels, const WCHAR *s, UINT32 n);
 int xie_panels_quick_composing(const xie_panels *panels);
+
+/* The live composition string, so the host can answer
+ * IMR_QUERYCHARPOSITION with a measured position per character (ADR-0005).
+ * NULL/0 when nothing is composing. */
+void xie_panels_quick_composition(const xie_panels *panels, const WCHAR **text, UINT32 *len);
 
 /* Where the query's caret sits in content-area DIPs (0,0 = the painted content
  * origin), so the candidate window can follow it. Recorded by the last paint. */
@@ -139,17 +144,9 @@ void xie_panels_quick_caret(const xie_panels *panels, float *x, float *y, float 
 /* The highlighted match, as an absolute path. Returns 0 when nothing matches. */
 int xie_panels_quick_choice(const xie_panels *panels, wchar_t *abs, size_t cap);
 
-/* Draw the palette over the content area. */
+/* Draw the quick jump over the content area. */
 void xie_panels_quick_paint(xie_panels *panels, ID2D1RenderTarget *rt, const xie_palette *pal,
                             IDWriteTextFormat *fmt, IDWriteFactory *dw, float x, float y, float w,
                             float h);
-
-/* Headless checks for the index, the panel and the palette. Returns 0 on
- * success; the value names the failed check. test seam: called from --smoke. */
-int xie_panels_selftest(IDWriteFactory *dw, IDWriteTextFormat *fmt);
-
-/* Full-index scan of a 10k-file root, appended to bench.txt and held to the
- * M4 budget (SPEC 3 s). Returns 0 when within budget. test seam: --bench. */
-int xie_panels_index_bench(const wchar_t *root);
 
 #endif /* XIE_UI_PANELS_H */

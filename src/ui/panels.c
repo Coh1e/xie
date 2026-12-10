@@ -29,9 +29,11 @@
 
 /* Cap on what the panel lists per section. A note referenced from 10k places
  * would otherwise build 10k rows and read 10k files to find their context
- * lines; the rest is reported as a count. */
+ * lines; the rest is reported as a count. The collision warning lists at most
+ * this many of the files that share the key, then reports how many are left. */
 #define PANEL_REF_MAX 50
 #define PANEL_OUT_MAX 128
+#define PANEL_OWNER_MAX 3
 
 #define PANEL_ROW_H 18.0f
 #define PANEL_PAD_X 12.0f
@@ -39,7 +41,7 @@
 
 #define PANEL_QUICK_MAX_MATCHES 200
 
-/* Palette geometry, in DIPs. */
+/* Quick-jump geometry, in DIPs. */
 #define QUICK_ROW_H 20.0f
 #define QUICK_VISIBLE 8
 #define QUICK_QUERY_H 30.0f
@@ -204,7 +206,7 @@ typedef struct {
 
 typedef struct {
     size_t owners;
-    wchar_t *owner[3];
+    wchar_t *owner[PANEL_OWNER_MAX];
     size_t nowners;
     panel_ref refs[PANEL_REF_MAX];
     size_t nrefs;
@@ -215,20 +217,6 @@ typedef struct {
     size_t outs_unresolved;
     size_t outs_truncated; /* links beyond the copy cap, not resolved */
 } panel_snapshot;
-
-/* 1 when a NUL-terminated key equals a key sitting in a path (a slice). */
-static int key_is_slice(const wchar_t *key, const wchar_t *slice, size_t len)
-{
-    size_t i = 0;
-    for (; key[i] && i < len; i++) {
-        wchar_t a = key[i];
-        wchar_t b = slice[i];
-        if (a >= L'A' && a <= L'Z') a = (wchar_t)(a - L'A' + L'a');
-        if (b >= L'A' && b <= L'Z') b = (wchar_t)(b - L'A' + L'a');
-        if (a != b) return 0;
-    }
-    return key[i] == 0 && i == len;
-}
 
 static void panel_snapshot_free(panel_snapshot *snap)
 {
@@ -257,14 +245,16 @@ static void panels_snapshot(xie_panels *panels, panel_snapshot *snap)
 
         size_t key_len = 0;
         const wchar_t *note_key = xie_index_key_of_path(note->path, &key_len);
-        if (note_key && key_is_slice(panels->current_key, note_key, key_len)) {
+        if (note_key && xie_index_key_matches(panels->current_key, note_key, key_len)) {
             snap->owners++;
-            if (snap->nowners < 3) snap->owner[snap->nowners++] = copy_string(note->path);
+            if (snap->nowners < PANEL_OWNER_MAX) {
+                snap->owner[snap->nowners++] = copy_string(note->path);
+            }
         }
 
         for (size_t k = 0; k < note->nlinks; k++) {
             const xie_index_link *link = &note->links[k];
-            if (!key_is_slice(panels->current_key, link->key, wcslen(link->key))) continue;
+            if (!xie_index_key_matches(panels->current_key, link->key, wcslen(link->key))) continue;
             snap->refs_total++;
             if (snap->nrefs >= PANEL_REF_MAX) continue;
             panel_ref *ref = &snap->refs[snap->nrefs];
@@ -332,7 +322,7 @@ static wchar_t *panel_context_line(const wchar_t *abs, size_t line_start, size_t
     wchar_t buf[220];
     size_t got = utf8_to_utf16(text + start, end - start, buf, 180);
     int cut = (got >= 180);
-    if (cut) buf[got++] = 0x2026; /* 鈥?*/
+    if (cut) buf[got++] = 0x2026; /* the ellipsis that marks the cut */
     buf[got] = 0;
     xie_file_image_free(&img);
     return copy_string(buf);
@@ -370,7 +360,7 @@ static void panels_append_refs(xie_panels *panels, panel_snapshot *snap, xie_pan
         if (panels_abs(panels, ref->path, abs, XIE_PATH_MAX) == 0) {
             line = panel_context_line(abs, ref->line_start, ref->line_len);
         }
-        panel_row_push(panels, XIE_PANEL_CONTEXT,
+        panel_row_push(panels, XIE_PANEL_DETAIL,
                        line ? line : copy_string(L"(\u65E0\u6CD5\u8BFB\u53D6)"), 2);
     }
 }
@@ -442,7 +432,7 @@ static void panels_build_rows(xie_panels *panels)
         panels_append_refs(panels, &snap, XIE_PANEL_BACKLINK);
         if (snap.refs_total > snap.nrefs) {
             panel_row_push(
-                panels, XIE_PANEL_CONTEXT,
+                panels, XIE_PANEL_DETAIL,
                 format_alloc(L"\u2026\u8FD8\u6709 %zu \u6761", snap.refs_total - snap.nrefs), 2);
         }
     }
@@ -460,12 +450,12 @@ static void panels_build_rows(xie_panels *panels)
     }
     if (snap.outs_resolved > listed_out) {
         panel_row_push(
-            panels, XIE_PANEL_CONTEXT,
+            panels, XIE_PANEL_DETAIL,
             format_alloc(L"\u2026\u8FD8\u6709 %zu \u6761", snap.outs_resolved - listed_out), 2);
     }
     if (snap.outs_truncated > 0) {
         panel_row_push(
-            panels, XIE_PANEL_CONTEXT,
+            panels, XIE_PANEL_DETAIL,
             format_alloc(L"\u2026\u8FD8\u6709 %zu \u6761\u672A\u5217\u51FA", snap.outs_truncated),
             2);
     }
@@ -489,7 +479,7 @@ static void panels_build_rows(xie_panels *panels)
     }
     if (unresolved_total > listed_unresolved) {
         panel_row_push(
-            panels, XIE_PANEL_CONTEXT,
+            panels, XIE_PANEL_DETAIL,
             format_alloc(L"\u2026\u8FD8\u6709 %zu \u6761", unresolved_total - listed_unresolved),
             2);
     }
@@ -524,7 +514,9 @@ void xie_panels_viewport(xie_panels *panels, float w, float h)
     if (panels->scroll < 0.0f) panels->scroll = 0.0f;
 }
 
-static size_t panel_row_count_at(const xie_panels *panels, float y)
+/* Index of the row at panel-local `y`, or (size_t)-1 when the point is past the
+ * last row. */
+static size_t panel_row_index_at_point(const xie_panels *panels, float y)
 {
     if (y < 0.0f) return (size_t)-1;
     size_t index = (size_t)((y + panels->scroll) / PANEL_ROW_H);
@@ -538,7 +530,7 @@ int xie_panels_click(xie_panels *panels, float x, float y, wchar_t *abs, size_t 
     if (!panels || !abs || abs_cap == 0) return 0;
     if (x < 0.0f || x > panels->view_w) return 0;
 
-    size_t index = panel_row_count_at(panels, y);
+    size_t index = panel_row_index_at_point(panels, y);
     if (index == (size_t)-1) return 0;
     const xie_panel_row *row = &panels->rows[index];
     if (!row->rel) return 0;
@@ -595,7 +587,7 @@ static ID2D1Brush *panel_row_brush(const xie_panel_row *row, const xie_palette *
 {
     switch (row->kind) {
     case XIE_PANEL_HEAD:
-    case XIE_PANEL_CONTEXT:
+    case XIE_PANEL_DETAIL:
     case XIE_PANEL_UNRESOLVED:
         return (ID2D1Brush *)pal->muted;
     case XIE_PANEL_WARN:
@@ -710,36 +702,42 @@ static void panels_post(xie_panels *panels)
     if (panels->hwnd) PostMessageW(panels->hwnd, XIE_WM_PANELS_READY, 0, 0);
 }
 
-/* Read one note and merge it into `index`; an unreadable file is removed from
- * it, because the index is a view of what is on disk. */
-static void panels_index_one(const wchar_t *root, const wchar_t *rel, xie_index *index)
+/* Read one note from disk and parse it. Returns 1 when the file was read and
+ * parsed (the caller owns the note), 0 when it is missing or unreadable (the
+ * caller drops the index entry: the index is a view of the disk). */
+static int panels_read_note(const wchar_t *root, const wchar_t *rel, xie_index_note *note)
 {
     WCHAR abs[XIE_PATH_MAX];
-    if (path_join(root, rel, abs, XIE_PATH_MAX) != 0) return;
+    if (path_join(root, rel, abs, XIE_PATH_MAX) != 0) return 0;
 
     char *bytes = NULL;
     size_t n = 0;
     DWORD err = 0;
-    if (xie_sys_read(abs, &bytes, &n, &err) != 0) {
-        xie_index_remove(index, rel);
-        return;
-    }
+    if (xie_sys_read(abs, &bytes, &n, &err) != 0) return 0;
 
     xie_file_image img;
     xie_file_image_init(&img);
     if (xie_file_decode(bytes, n, &img) != 0) {
         free(bytes);
-        xie_index_remove(index, rel);
-        return;
+        return 0;
     }
     free(bytes);
 
+    int ok = xie_index_parse(note, rel, img.text, img.len) == 0;
+    xie_file_image_free(&img);
+    return ok;
+}
+
+/* Merge one file from disk into `index`. */
+static void panels_index_one(const wchar_t *root, const wchar_t *rel, xie_index *index)
+{
     xie_index_note note;
     xie_index_note_init(&note);
-    if (xie_index_parse(&note, rel, img.text, img.len) == 0) {
-        if (xie_index_put(index, &note) != 0) xie_index_note_free(&note);
+    if (!panels_read_note(root, rel, &note)) {
+        xie_index_remove(index, rel);
+        return;
     }
-    xie_file_image_free(&img);
+    if (xie_index_put(index, &note) != 0) xie_index_note_free(&note);
 }
 
 /* A whole new index, built off to the side and swapped in under the lock. The
@@ -797,20 +795,7 @@ static void panels_apply_job(xie_panels *panels, const panel_job *job)
     if (job->text) {
         if (xie_index_parse(&note, job->rel, job->text, job->len) == 0) have_note = 1;
     } else {
-        WCHAR abs[XIE_PATH_MAX];
-        char *bytes = NULL;
-        size_t n = 0;
-        DWORD err = 0;
-        if (path_join(panels->root, job->rel, abs, XIE_PATH_MAX) == 0 &&
-            xie_sys_read(abs, &bytes, &n, &err) == 0) {
-            xie_file_image img;
-            xie_file_image_init(&img);
-            if (xie_file_decode(bytes, n, &img) == 0) {
-                if (xie_index_parse(&note, job->rel, img.text, img.len) == 0) have_note = 1;
-            }
-            xie_file_image_free(&img);
-            free(bytes);
-        }
+        if (panels_read_note(panels->root, job->rel, &note)) have_note = 1;
     }
 
     EnterCriticalSection(&panels->lock);
@@ -1149,6 +1134,15 @@ int xie_panels_poll(xie_panels *panels)
     return 1;
 }
 
+/* The index revision, read under the lock: the worker bumps it. */
+static unsigned panels_revision(xie_panels *panels)
+{
+    EnterCriticalSection(&panels->lock);
+    unsigned revision = panels->revision;
+    LeaveCriticalSection(&panels->lock);
+    return revision;
+}
+
 /* ---------------------------------------------------------- document link */
 
 int xie_panels_set_current(xie_panels *panels, const wchar_t *abs_path)
@@ -1184,7 +1178,7 @@ int xie_panels_set_current(xie_panels *panels, const wchar_t *abs_path)
         panels->current_key[0] = 0;
     }
 
-    if (changed || panels->built_revision != panels->revision) panels_build_rows(panels);
+    if (changed || panels->built_revision != panels_revision(panels)) panels_build_rows(panels);
     return inside;
 }
 
@@ -1388,7 +1382,7 @@ void xie_panels_quick_close(xie_panels *panels)
 xie_quick_result xie_panels_quick_key(xie_panels *panels, UINT vk)
 {
     if (!panels || !panels->quick) return XIE_QUICK_NONE;
-    /* The IME owns the keyboard while composing: only closing the palette is
+    /* The IME owns the keyboard while composing: only closing the quick jump is
      * ours to handle (the window already swallows the rest). */
     if (panels->q_composing) {
         if (vk != VK_ESCAPE) return XIE_QUICK_NONE;
@@ -1481,6 +1475,12 @@ void xie_panels_quick_ime_result(xie_panels *panels, const WCHAR *s, UINT32 n)
 int xie_panels_quick_composing(const xie_panels *panels)
 {
     return panels && panels->q_composing && panels->q_comp_len > 0;
+}
+
+void xie_panels_quick_composition(const xie_panels *panels, const WCHAR **text, UINT32 *len)
+{
+    if (text) *text = (panels && panels->q_composing) ? panels->q_comp : NULL;
+    if (len) *len = (panels && panels->q_composing) ? panels->q_comp_len : 0;
 }
 
 void xie_panels_quick_caret(const xie_panels *panels, float *x, float *y, float *height)

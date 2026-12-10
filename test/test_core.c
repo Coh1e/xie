@@ -2096,6 +2096,18 @@ static void test_index_keys(void)
     CHECK(xie_index_key_of_path(L".md", &len) == NULL, "a bare .md has no key");
     CHECK(xie_index_key_of_path(L"", &len) == NULL, "an empty path has no key");
     CHECK(xie_index_key_of_path(NULL, &len) == NULL, "a null path has no key");
+
+    /* The one key comparison: resolution and the panel's scans share it. */
+    CHECK(xie_index_key_matches(L"b", L"B", 1), "keys compare ASCII case-insensitively");
+    CHECK(xie_index_key_matches(L"Beta", L"beta", 4), "a longer key matches too");
+    CHECK(!xie_index_key_matches(L"b", L"bb", 2), "a key is not a prefix");
+    CHECK(!xie_index_key_matches(L"bb", L"b", 1), "a prefix is not the key");
+    CHECK(!xie_index_key_matches(L"a", L"b", 1), "different keys do not match");
+    CHECK(xie_index_key_matches(L"\u4E2D\u6587", L"\u4E2D\u6587", 2),
+          "non-ASCII compares by code unit");
+    CHECK(!xie_index_key_matches(L"\u4E2D\u6587", L"\u4E2D", 1), "a sliced CJK key is not equal");
+    CHECK(!xie_index_key_matches(NULL, L"a", 1), "a null key matches nothing");
+    CHECK(!xie_index_key_matches(L"a", NULL, 1), "a null slice matches nothing");
 }
 
 static void test_index_targets(void)

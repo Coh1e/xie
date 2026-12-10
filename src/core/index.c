@@ -369,6 +369,16 @@ const xie_index_note *xie_index_find(const xie_index *index, const wchar_t *rel)
     return NULL;
 }
 
+int xie_index_key_matches(const wchar_t *key, const wchar_t *slice, size_t slice_len)
+{
+    if (!key || !slice) return 0;
+    size_t i = 0;
+    for (; key[i] && i < slice_len; i++) {
+        if (fold(key[i]) != fold(slice[i])) return 0;
+    }
+    return key[i] == 0 && i == slice_len;
+}
+
 size_t xie_index_targets(const xie_index *index, const wchar_t *key, const xie_index_note **target)
 {
     if (target) *target = NULL;
@@ -381,11 +391,7 @@ size_t xie_index_targets(const xie_index *index, const wchar_t *key, const xie_i
         const xie_index_note *note = &index->notes[i];
         size_t key_len = 0;
         const wchar_t *note_key = xie_index_key_of_path(note->path, &key_len);
-        if (!note_key) continue;
-
-        size_t k = 0;
-        while (key[k] && k < key_len && fold(key[k]) == fold(note_key[k])) k++;
-        if (key[k] != 0 || k != key_len) continue;
+        if (!note_key || !xie_index_key_matches(key, note_key, key_len)) continue;
 
         count++;
         only = note;
